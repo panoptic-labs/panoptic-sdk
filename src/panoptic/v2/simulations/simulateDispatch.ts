@@ -13,14 +13,17 @@ import type { DispatchSimulation, SimulationResult, TokenFlow } from '../types'
 import type { TickAndSpreadLimits } from '../writes/position'
 import { type SettleSequenceCallsParams, buildSettleSequenceCalls } from '../writes/settleSequence'
 import { decodeLeftRightUnsigned } from '../writes/utils'
-import { simulateWithTokenFlow } from './tokenFlow'
+import { type PrecedingCall, simulateWithTokenFlow } from './tokenFlow'
 
 /**
  * Parameters for simulating dispatch.
  */
 export interface SimulateDispatchParams {
   /** Buyer settlements executed atomically before the dispatch. */
-  settleSequence?: Pick<SettleSequenceCallsParams, 'positionIdListFrom' | 'targets'>
+  settleSequence?: Pick<
+    SettleSequenceCallsParams,
+    'positionIdListFrom' | 'targets' | 'leadingDispatch'
+  >
   /** Public client */
   client: PublicClient
   /** PanopticPool address */
@@ -54,6 +57,11 @@ export interface SimulateDispatchParams {
   measurePremia?: boolean
   /** Optional block number for simulation */
   blockNumber?: bigint
+  /**
+   * Transactions the account sends first, such as an approval and a deposit. The dispatch
+   * is simulated on the state they leave behind.
+   */
+  precedingCalls?: readonly PrecedingCall[]
 }
 
 /**
@@ -147,14 +155,16 @@ export async function simulateDispatch(
       client,
       poolAddress,
       user: account,
-      callData: params.settleSequence?.targets.length
-        ? encodeFunctionData({
-            abi: panopticPoolV2Abi,
-            functionName: 'multicall',
-            args: [[...buildSettleSequenceCalls(params.settleSequence), callData]],
-          })
-        : callData,
+      callData:
+        params.settleSequence?.targets.length || params.settleSequence?.leadingDispatch
+          ? encodeFunctionData({
+              abi: panopticPoolV2Abi,
+              functionName: 'multicall',
+              args: [[...buildSettleSequenceCalls(params.settleSequence), callData]],
+            })
+          : callData,
       blockNumber: targetBlockNumber,
+      precedingCalls: params.precedingCalls,
       preCallData: preFullPositionsCallData
         ? [preFullPositionsCallData, ...(prePremiaCallData ? [prePremiaCallData] : [])]
         : undefined,
@@ -264,6 +274,7 @@ export async function simulateDispatch(
       success: true,
       data,
       gasEstimate: flowResult.gasEstimate,
+      ...(flowResult.precedingGasUsed ? { precedingGasUsed: flowResult.precedingGasUsed } : {}),
       tokenFlow,
       _meta,
     }

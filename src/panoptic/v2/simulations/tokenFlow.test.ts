@@ -1,7 +1,13 @@
 import { type PublicClient, encodeAbiParameters } from 'viem'
+import { simulateCalls } from 'viem/actions'
 import { describe, expect, it, vi } from 'vitest'
 
 import { simulateWithTokenFlow } from './tokenFlow'
+
+vi.mock(import('viem/actions'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  simulateCalls: vi.fn(),
+}))
 
 const pool = '0x0000000000000000000000000000000000000001'
 const user = '0x0000000000000000000000000000000000000002'
@@ -48,5 +54,55 @@ describe('simulateWithTokenFlow owed interest', () => {
     expect(result.success).toBe(true)
     expect(result.tokenFlow?.interestOwed0).toBeUndefined()
     expect(result.tokenFlow?.interestOwed1).toBeUndefined()
+  })
+})
+
+describe('simulateWithTokenFlow after preceding calls', () => {
+  const deposit = { to: user, data: '0x01' } as const
+  const results = encodeAbiParameters([{ type: 'bytes[]' }], [[assets, tick, '0x', tick, assets]])
+  const simulated = (calls: object[]) =>
+    vi.mocked(simulateCalls).mockResolvedValueOnce({ results: calls } as never)
+  const run = () =>
+    simulateWithTokenFlow({
+      client: clientWith(vi.fn().mockRejectedValue(new Error('rpc'))),
+      poolAddress: pool,
+      user,
+      callData: '0x',
+      precedingCalls: [deposit],
+    })
+
+  it('simulates the call on the state the preceding calls leave and reports their gas', async () => {
+    simulated([
+      { status: 'success', gasUsed: 90n, data: '0x' },
+      { status: 'success', gasUsed: 700n, data: results },
+    ])
+    const result = await run()
+    expect(result).toMatchObject({ success: true, gasEstimate: 700n, precedingGasUsed: [90n] })
+    expect(result.tokenFlow).toMatchObject({ balanceBefore0: 1n, balanceAfter1: 2n })
+    const sent = vi.mocked(simulateCalls).mock.calls.at(-1)?.[1]
+    expect(sent?.account).toBe(user)
+    expect(sent?.calls).toHaveLength(2)
+    expect(sent?.calls[0]).toEqual(deposit)
+  })
+
+  it('fails when a preceding call would fail', async () => {
+    simulated([
+      { status: 'failure', gasUsed: 0n, data: '0x', error: new Error('insufficient balance') },
+      { status: 'success', gasUsed: 700n, data: results },
+    ])
+    const result = await run()
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/sent before this one \(1 of 1\) would fail/)
+  })
+
+  it('surfaces the revert of the simulated call itself', async () => {
+    const revert = new Error('AccountInsolvent')
+    simulated([
+      { status: 'success', gasUsed: 90n, data: '0x' },
+      { status: 'failure', gasUsed: 0n, data: '0x', error: revert },
+    ])
+    const result = await run()
+    expect(result.success).toBe(false)
+    expect(result.rawError).toBe(revert)
   })
 })

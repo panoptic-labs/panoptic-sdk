@@ -104,6 +104,7 @@ export interface PoolMetadata {
   fee: bigint
   /** SemiFungiblePositionManager address */
   sfpmAddress: Address
+  poolManagerAddress?: Address
 }
 
 /**
@@ -266,6 +267,7 @@ export async function getPoolMetadata(params: GetPoolMetadataParams): Promise<Po
     poolId,
     collateralToken0Address,
     collateralToken1Address,
+    poolManagerAddress: poolManager,
     isV4,
     riskEngineAddress,
     token0Asset,

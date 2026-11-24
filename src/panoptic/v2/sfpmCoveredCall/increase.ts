@@ -18,7 +18,7 @@ export interface PlanSfpmCoveredCallIncreaseParams {
   /** Additional asset to lock, at most. */
   deposit: bigint
   currentTick: bigint
-  sqrtPriceX96?: bigint
+  sqrtPriceX96: bigint
   liquidity: bigint
   fee: number
   slippageBps: bigint

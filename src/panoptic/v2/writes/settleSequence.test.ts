@@ -34,6 +34,41 @@ describe('buildSettleSequenceCalls', () => {
     expect(second.args).toEqual([[9n], USER_B, [3n], [3n], 0n])
   })
 
+  it("removes each exercised long from its buyer's list for the next call", () => {
+    const calls = buildSettleSequenceCalls({
+      positionIdListFrom: [9n],
+      targets: [
+        { user: USER_A, positionIdList: [1n, 2n, 3n], tokenId: 1n, exercise: true },
+        { user: USER_A, positionIdList: [1n, 2n, 3n], tokenId: 3n, exercise: true },
+      ],
+    })
+
+    expect(decode(calls[0]).args).toEqual([[9n], USER_A, [2n, 3n, 1n], [2n, 3n], 0n])
+    expect(decode(calls[1]).args).toEqual([[9n], USER_A, [2n, 3n], [2n], 0n])
+  })
+
+  it('runs the leading dispatch before every target', () => {
+    const calls = buildSettleSequenceCalls({
+      positionIdListFrom: [9n],
+      targets: [{ user: USER_A, positionIdList: [1n], tokenId: 1n, exercise: true }],
+      leadingDispatch: {
+        positionIdList: [4n, 4n],
+        finalPositionIdList: [9n],
+        positionSizes: [10n, 0n],
+        tickAndSpreadLimits: [
+          [5n, -5n, 0n],
+          [-5n, 5n, 0n],
+        ],
+        usePremiaAsCollateral: false,
+        builderCode: 7n,
+      },
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(decode(calls[0]).functionName).toBe('dispatch')
+    expect(decode(calls[1]).functionName).toBe('dispatchFrom')
+  })
+
   it('appends the close dispatch with swap-ordered tick limits', () => {
     const calls = buildSettleSequenceCalls({
       positionIdListFrom: [9n, 5n],

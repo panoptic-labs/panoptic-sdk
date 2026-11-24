@@ -1,8 +1,12 @@
 import { type PublicClient, createPublicClient, custom, zeroAddress } from 'viem'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { NotEnoughTokensError, PanopticError } from '../errors'
+import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
+import { NotEnoughTokensError, PanopticError, TransferFailedError } from '../errors'
+import { tickToSqrtPriceX96 } from '../formatters/tick'
+import { getLegLiquidityRange } from '../greeks/legLiquidity'
 import { getPool } from '../reads/pool'
+import { createTokenIdBuilder } from '../tokenId/builder'
 import { buildEarnCoveredCallTokenId } from '../tokenId/coveredCall'
 import type { Pool } from '../types'
 import { assertDispatchWithdrawal } from './dispatchWithdrawal'
@@ -12,6 +16,7 @@ import {
   buildTokenShortfallRecoveryDispatch,
   getNotEnoughTokensError,
   getTokenShortfallAmount,
+  PoolLiquidityShortfallError,
   quoteTokenShortfallRecovery,
 } from './tokenShortfallRecovery'
 
@@ -717,7 +722,7 @@ describe('quoteTokenShortfallRecovery', () => {
   it('returns recovery-unavailable after exhausting prefixed recovery retries', async () => {
     mockPrefixedPool()
     const simulation = vi.mocked(simulateDispatch).mockResolvedValueOnce(bootstrapFailure())
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       simulation
         .mockResolvedValueOnce(prefixedSuccess({ delta0: 100n, delta1: -7n }))
         .mockResolvedValueOnce({
@@ -731,7 +736,7 @@ describe('quoteTokenShortfallRecovery', () => {
       available: false,
       reason: 'recovery-unavailable',
     })
-    expect(simulateDispatch).toHaveBeenCalledTimes(17)
+    expect(simulateDispatch).toHaveBeenCalledTimes(25)
   })
 
   it('increases exact output through decoded and share-rounding shortfalls', async () => {
@@ -1090,5 +1095,240 @@ describe('funding the complete requested withdrawal', () => {
       reason: 'recovery-unavailable',
       detail: 'The full upfront payment could not be verified.',
     })
+  })
+})
+
+describe('V3 pool liquidity shortfalls', () => {
+  beforeEach(() => {
+    vi.mocked(simulateDispatch).mockReset()
+    vi.mocked(getPool).mockReset()
+    vi.mocked(assertDispatchWithdrawal).mockReset().mockResolvedValue(undefined)
+  })
+
+  const poolTransferFailure = (from: `0x${string}`) =>
+    new TransferFailedError(PREFIX_TOKEN0, from, 50n, 1n)
+
+  it('reads a transfer paid from the PanopticPool as a pool liquidity shortfall', () => {
+    const shortfall = getNotEnoughTokensError(
+      poolTransferFailure(PREFIX_POOL_ADDRESS),
+      PREFIX_POOL_ADDRESS,
+    )
+    expect(shortfall).toBeInstanceOf(PoolLiquidityShortfallError)
+    expect(shortfall?.deficit).toBe(49n)
+    expect(
+      getTokenShortfallAmount(poolTransferFailure(PREFIX_POOL_ADDRESS), PREFIX_POOL_ADDRESS),
+    ).toEqual({ tokenAddress: PREFIX_TOKEN0, amount: 49n, fundingStage: 'pool-liquidity' })
+  })
+
+  it('ignores transfers from other payers, without a pool address, or with enough balance', () => {
+    const fromWallet = poolTransferFailure('0x0000000000000000000000000000000000000040')
+    expect(getNotEnoughTokensError(fromWallet, PREFIX_POOL_ADDRESS)).toBeNull()
+    expect(getNotEnoughTokensError(poolTransferFailure(PREFIX_POOL_ADDRESS))).toBeNull()
+    const funded = new TransferFailedError(PREFIX_TOKEN0, PREFIX_POOL_ADDRESS, 50n, 50n)
+    expect(getNotEnoughTokensError(funded, PREFIX_POOL_ADDRESS)).toBeNull()
+  })
+
+  it('funds the mint with a completed swap and turns its swap-at-mint off', async () => {
+    mockPrefixedPool()
+    const mintWithSwap: DispatchIntent = {
+      positionIdList: [11n, 12n],
+      finalPositionIdList: [9n, 11n],
+      positionSizes: [100n, 0n],
+      tickAndSpreadLimits: [
+        [20n, 10n, 30n],
+        [50n, 40n, 0n],
+      ],
+      usePremiaAsCollateral: false,
+      builderCode: 0n,
+    }
+    vi.mocked(simulateDispatch)
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 49n, delta1: -50n }))
+      .mockResolvedValueOnce({
+        success: false,
+        error: new NotEnoughTokensError(PREFIX_TRACKER0, 80n, 49n),
+        _meta: PREFIX_META,
+      })
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 80n, delta1: -82n }))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 0n, delta1: -82n }))
+
+    const result = await quoteTokenShortfallRecovery({
+      client: prefixedClient(),
+      poolAddress: PREFIX_POOL_ADDRESS,
+      account: '0x0000000000000000000000000000000000000040',
+      chainId: 1n,
+      existingPositionIds: [9n, 12n],
+      dispatch: mintWithSwap,
+      error: poolTransferFailure(PREFIX_POOL_ADDRESS),
+      slippageBps: 50n,
+    })
+
+    expect(result.available).toBe(true)
+    if (!result.available) return
+    expect(result.quote.direction).toBe('exact-in')
+    expect(result.quote.amountOut).toBe(80n)
+    const { positionIdList, tickAndSpreadLimits } = result.quote.dispatch
+    expect(positionIdList.slice(2)).toEqual([11n, 12n])
+    expect(tickAndSpreadLimits.slice(2)).toEqual([
+      [10n, 20n, 30n],
+      [50n, 40n, 0n],
+    ])
+    // Sized from spot without slippage padding: 49 at a 1:1 price.
+    expect(vi.mocked(simulateDispatch).mock.calls[0]?.[0].positionSizes[0]).toBe(49n)
+    expect(simulateDispatch).toHaveBeenCalledTimes(4)
+  })
+
+  it('sizes the funding swap to the range split at the price it leaves', async () => {
+    mockPrefixedPool()
+    const size = 10n ** 18n
+    const call = { asset: 0n, optionRatio: 1n, isLong: false, strike: 0n, width: 20n } as const
+    const tokenId = createTokenIdBuilder(PREFIX_POOL.poolId).addCall(call).build()
+    const { sqrtLower, sqrtUpper, liquidity } = getLegLiquidityRange(call, size, 10n)
+    const quoteAt = (tick: bigint) =>
+      getAmountsForLiquidity(tickToSqrtPriceX96(tick), sqrtLower, sqrtUpper, liquidity).amount1
+    const atSpot = quoteAt(0n)
+    // Selling token0 pushes the price to tick -50, where the range needs less token1.
+    const needed = quoteAt(-49n)
+    expect(needed).toBeLessThan(atSpot)
+    const swapTo = (input: bigint, output: bigint) => {
+      const result = prefixedSuccess({ delta0: -input, delta1: output, balanceBefore0: size })
+      return { ...result, tokenFlow: { ...result.tokenFlow, tickAfter: -50n } }
+    }
+    vi.mocked(simulateDispatch)
+      .mockResolvedValueOnce(swapTo(atSpot, atSpot))
+      .mockResolvedValueOnce(swapTo(needed, needed))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: -size, delta1: 0n, balanceBefore0: size }))
+
+    const result = await quoteTokenShortfallRecovery({
+      client: prefixedClient(),
+      poolAddress: PREFIX_POOL_ADDRESS,
+      account: '0x0000000000000000000000000000000000000040',
+      chainId: 1n,
+      existingPositionIds: [],
+      dispatch: {
+        ...baseDispatch,
+        positionIdList: [tokenId],
+        positionSizes: [size],
+        tickAndSpreadLimits: [[20n, 10n, 0n]],
+        finalPositionIdList: [tokenId],
+      },
+      error: new TransferFailedError(PREFIX_TOKEN1, PREFIX_POOL_ADDRESS, atSpot + 1n, 1n),
+      slippageBps: 50n,
+    })
+
+    expect(result.available).toBe(true)
+    if (!result.available) return
+    // The swap was shrunk to the post-swap split, so nothing is bought just to be sold back.
+    expect(result.quote.amountOut).toBe(needed)
+    expect(result.quote.refundAmount).toBeUndefined()
+    expect(vi.mocked(simulateDispatch).mock.calls[1]?.[0].positionSizes[0]).toBeLessThan(
+      vi.mocked(simulateDispatch).mock.calls[0]?.[0].positionSizes[0] ?? 0n,
+    )
+    expect(simulateDispatch).toHaveBeenCalledTimes(3)
+  })
+
+  it('sells back what the pool needed beyond the account charge', async () => {
+    mockPrefixedPool()
+    vi.mocked(simulateDispatch)
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 80n, delta1: -82n }))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 30n, delta1: -82n }))
+      .mockResolvedValueOnce({
+        success: false,
+        error: new NotEnoughTokensError(PREFIX_TRACKER0, 2n, 0n),
+        _meta: PREFIX_META,
+      })
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 0n, delta1: -55n }))
+
+    const result = await quoteTokenShortfallRecovery({
+      client: prefixedClient(),
+      poolAddress: PREFIX_POOL_ADDRESS,
+      account: '0x0000000000000000000000000000000000000040',
+      chainId: 1n,
+      existingPositionIds: [],
+      dispatch: {
+        ...baseDispatch,
+        positionIdList: [11n],
+        positionSizes: [100n],
+        tickAndSpreadLimits: [[20n, 10n, 0n]],
+        finalPositionIdList: [11n],
+      },
+      error: new TransferFailedError(PREFIX_TOKEN0, PREFIX_POOL_ADDRESS, 81n, 1n),
+      slippageBps: 50n,
+    })
+
+    expect(result.available).toBe(true)
+    if (!result.available) return
+    expect(result.quote.refundAmount).toBe(27n)
+    expect(result.quote.netTokenOutChange).toBe(0n)
+    expect(result.quote.dispatch.positionIdList).toHaveLength(5)
+    expect(result.quote.dispatch.tickAndSpreadLimits.at(-1)?.[0]).toBeGreaterThan(
+      result.quote.dispatch.tickAndSpreadLimits.at(-1)?.[1] ?? 0n,
+    )
+  })
+
+  it('reports the remainder when the sell-back cannot be built', async () => {
+    mockPrefixedPool()
+    vi.mocked(simulateDispatch)
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 80n, delta1: -82n }))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 30n, delta1: -82n }))
+      .mockResolvedValueOnce({
+        success: false,
+        error: new PanopticError('PriceBoundFail'),
+        _meta: PREFIX_META,
+      })
+
+    const result = await quoteTokenShortfallRecovery({
+      client: prefixedClient(),
+      poolAddress: PREFIX_POOL_ADDRESS,
+      account: '0x0000000000000000000000000000000000000040',
+      chainId: 1n,
+      existingPositionIds: [],
+      dispatch: {
+        ...baseDispatch,
+        positionIdList: [11n],
+        positionSizes: [100n],
+        tickAndSpreadLimits: [[20n, 10n, 0n]],
+        finalPositionIdList: [11n],
+      },
+      error: new TransferFailedError(PREFIX_TOKEN0, PREFIX_POOL_ADDRESS, 81n, 1n),
+      slippageBps: 50n,
+    })
+
+    expect(result.available).toBe(true)
+    if (!result.available) return
+    expect(result.quote.refundAmount).toBeUndefined()
+    expect(result.quote.unrefundedAmount).toBe(30n)
+    expect(result.quote.dispatch.positionIdList).toHaveLength(3)
+  })
+
+  it('keeps the upfront withdrawal reserve out of the sell-back', async () => {
+    mockPrefixedPool()
+    vi.mocked(simulateDispatch)
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 80n, delta1: -82n }))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 30n, delta1: -82n }))
+      .mockResolvedValueOnce(prefixedSuccess({ delta0: 11n, delta1: -60n }))
+
+    const result = await quoteTokenShortfallRecovery({
+      client: prefixedClient(),
+      poolAddress: PREFIX_POOL_ADDRESS,
+      account: '0x0000000000000000000000000000000000000040',
+      chainId: 1n,
+      existingPositionIds: [],
+      dispatch: {
+        ...baseDispatch,
+        positionIdList: [11n],
+        positionSizes: [100n],
+        tickAndSpreadLimits: [[20n, 10n, 0n]],
+        finalPositionIdList: [11n],
+      },
+      error: new TransferFailedError(PREFIX_TOKEN0, PREFIX_POOL_ADDRESS, 81n, 1n),
+      slippageBps: 50n,
+      requiredWithdrawal: { tokenIndex: 0n, assets: 10n },
+    })
+
+    expect(result.available).toBe(true)
+    if (!result.available) return
+    // 30 received, 11 reserved for the 10-unit withdrawal plus slippage.
+    expect(result.quote.refundAmount).toBe(19n)
+    expect(result.quote.tokenFlow.balanceAfter0).toBe(11n)
   })
 })

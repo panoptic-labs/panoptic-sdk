@@ -4,6 +4,26 @@
  */
 
 export {
+  type CoveredCallCloseAmendment,
+  type CoveredCallClosePlan,
+  type CoveredCallCloseSequence,
+  type CoveredCallCloseUnavailableReason,
+  type CoveredCallSettlement,
+  type PlanCoveredCallCloseParams,
+  getCoveredCallSweepAmount,
+  planCoveredCallClose,
+  resolveCoveredCallSettlement,
+} from './coveredCallClosePlan'
+export {
+  type AssetOnlyCoveredCallOpenPlan,
+  type CoveredCallFunding,
+  type CoveredCallOpenAmendment,
+  type CoveredCallOpenUnavailable,
+  type CoveredCallOpenUnavailableReason,
+  type PlanAssetOnlyCoveredCallOpenParams,
+  planAssetOnlyCoveredCallOpen,
+} from './coveredCallOpenPlan'
+export {
   type RequiredWithdrawal,
   assertDispatchWithdrawal,
   WithdrawalShortfallError,
@@ -95,6 +115,12 @@ export {
 } from './oneTokenFlow'
 export { quoteTokenShortfallSwap } from './quoteTokenShortfallSwap'
 export {
+  type SwapFundedMintQuote,
+  type SwapFundedMintQuoteParams,
+  type SwapFundedMintResult,
+  quoteSwapFundedMint,
+} from './swapFundedMint'
+export {
   type BuildTemporaryLoanRecoveryDispatchParams,
   type TemporaryLoanRecoveryQuote,
   type TemporaryLoanRecoveryQuoteParams,
@@ -113,5 +139,6 @@ export {
   buildTokenShortfallRecoveryDispatch,
   getNotEnoughTokensError,
   getTokenShortfallAmount,
+  PoolLiquidityShortfallError,
   quoteTokenShortfallRecovery,
 } from './tokenShortfallRecovery'

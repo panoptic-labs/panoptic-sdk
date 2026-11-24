@@ -132,6 +132,7 @@ export {
   useSettlePremiumFrom as useSettlePremiumFromHook,
   useSfpmLpPosition,
   useSfpmV3PoolRegistration,
+  useShortOptionFeeMultipliers,
   // Hooks — simulations
   useSimulateBatchDispatch,
   useSimulateClosePosition,

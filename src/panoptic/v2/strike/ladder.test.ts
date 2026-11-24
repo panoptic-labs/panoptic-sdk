@@ -280,6 +280,27 @@ describe('stepping', () => {
     }
   })
 
+  it.each([0n, 1n] as const)('steps through price one in both directions for asset %s', (asset) => {
+    const params = {
+      width: 240n,
+      tickSpacing: 10n,
+      orient: { asset, assetDecimals: 18n, quoteDecimals: 18n },
+    }
+    const lowerTick = asset === 0n ? -100n : 100n
+    const upperTick = -lowerTick
+    expect(resolveLadderStrike({ ...params, tick: 0n, step: -1n })?.tick).toBe(lowerTick)
+    expect(resolveLadderStrike({ ...params, tick: lowerTick, step: 1n })?.tick).toBe(0n)
+    expect(resolveLadderStrike({ ...params, tick: upperTick, step: -1n })?.tick).toBe(0n)
+    expect(resolveLadderStrike({ ...params, tick: 0n, step: 1n })?.tick).toBe(upperTick)
+    expect(
+      ladderStrikeSequence({ ...params, centerTick: 0n, count: 7 })?.map(({ tick }) => tick),
+    ).toEqual(
+      asset === 0n
+        ? [-300n, -200n, -100n, 0n, 100n, 200n, 300n]
+        : [300n, 200n, 100n, 0n, -100n, -200n, -300n],
+    )
+  })
+
   it('returns null when stepping past the top of the ladder', () => {
     const top = must(resolveLadderStrike({ tick: tickFor('1000000', ETH_USDC), ...geom }))
     expect(top.nominalPrice).toBe('1000000')

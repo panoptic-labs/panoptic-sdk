@@ -14,9 +14,18 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
 } from 'viem'
+import { simulateCalls } from 'viem/actions'
 
 import { collateralTrackerV2Abi, panopticPoolV2Abi } from '../../../generated'
+import { PanopticError } from '../errors'
 import { panopticErrorsAbi } from '../errors/errorsAbi'
+
+/** A call the account sends ahead of a simulated one, in the same simulated block. */
+export interface PrecedingCall {
+  to: Address
+  data: Hex
+  value?: bigint
+}
 
 /**
  * PanopticPool getAssetsOf ABI.
@@ -111,6 +120,11 @@ export interface SimulateWithTokenFlowParams {
    * before state mutates. Raw encoded bytes are returned in `preCallResults`.
    */
   preCallData?: Hex[]
+  /**
+   * Transactions the user sends first, such as an approval and a deposit. The target call
+   * is simulated on the state they leave behind, so `balanceBefore0/1` include them.
+   */
+  precedingCalls?: readonly PrecedingCall[]
 }
 
 /**
@@ -131,6 +145,8 @@ export interface SimulateWithTokenFlowResult {
   postCallResults?: Hex[]
   /** Raw results from preCallData entries (only if success and preCallData was provided) */
   preCallResults?: Hex[]
+  /** Gas each of `precedingCalls` used, in order (only if success). */
+  precedingGasUsed?: bigint[]
 }
 
 const collateralTrackersByClient = new WeakMap<
@@ -264,16 +280,52 @@ export async function simulateWithTokenFlow(
   ]
 
   try {
-    // Execute via simulateContract on PanopticPool's multicall
-    const [{ result }, interestOwed] = await Promise.all([
-      client.simulateContract({
-        address: poolAddress,
-        abi: multicallAbi,
-        functionName: 'multicall',
-        args: [multicallData],
+    const preceding = params.precedingCalls ?? []
+    let precedingGasUsed: bigint[] | undefined
+    let simulatedGas: bigint | undefined
+    const simulate = async (): Promise<readonly Hex[]> => {
+      if (preceding.length === 0)
+        return (
+          await client.simulateContract({
+            address: poolAddress,
+            abi: multicallAbi,
+            functionName: 'multicall',
+            args: [multicallData],
+            account: user,
+            blockNumber,
+          })
+        ).result
+      const { results } = await simulateCalls(client, {
         account: user,
         blockNumber,
-      }),
+        validation: false,
+        calls: [
+          ...preceding,
+          { to: poolAddress, abi: multicallAbi, functionName: 'multicall', args: [multicallData] },
+        ],
+      })
+      const target = results[preceding.length]
+      if (results.length !== preceding.length + 1 || target === undefined)
+        throw new PanopticError('The simulation returned incomplete results.')
+      const before = results.slice(0, preceding.length)
+      const failedAt = before.findIndex((call) => call.status === 'failure')
+      if (failedAt !== -1)
+        throw new PanopticError(
+          `The transaction sent before this one (${failedAt + 1} of ${preceding.length}) would fail.`,
+          before[failedAt]?.error,
+        )
+      if (target.status === 'failure')
+        throw target.error ?? new PanopticError('The simulated call reverted.')
+      precedingGasUsed = before.map((call) => call.gasUsed)
+      simulatedGas = target.gasUsed
+      return decodeFunctionResult({
+        abi: multicallAbi,
+        functionName: 'multicall',
+        data: target.data,
+      })
+    }
+    const [result, interestOwed] = await Promise.all([
+      simulate(),
       readInterestOwed(client, poolAddress, user, blockNumber),
     ])
 
@@ -313,9 +365,11 @@ export async function simulateWithTokenFlow(
     const delta1 = assetsAfter.assets1 - assetsBefore.assets1
 
     // Estimate gas for the target call directly
-    let gasEstimate = 0n
+    // A call that depends on preceding ones cannot be estimated alone; the simulation's own
+    // gas stands in.
+    let gasEstimate = simulatedGas ?? 0n
     try {
-      if (params.estimateGas !== false) {
+      if (params.estimateGas !== false && simulatedGas === undefined) {
         gasEstimate = await client.estimateGas({
           account: user,
           to: poolAddress,
@@ -343,6 +397,7 @@ export async function simulateWithTokenFlow(
       gasEstimate,
       postCallResults,
       preCallResults,
+      precedingGasUsed,
     }
   } catch (error) {
     return {

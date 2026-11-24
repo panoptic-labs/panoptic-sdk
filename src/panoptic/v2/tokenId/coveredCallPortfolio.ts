@@ -1,3 +1,4 @@
+import { type MintBufferRatio, applyMintBuffer, DEFAULT_MINT_BUFFER } from '../reads/mintBuffer'
 import { isEarnCoveredCallTokenId, isUpfrontCoveredCallTokenId } from './coveredCall'
 import { decodeTokenId } from './decode'
 
@@ -5,7 +6,12 @@ import { decodeTokenId } from './decode'
 const isEarnBackedCall = (tokenId: bigint) =>
   isEarnCoveredCallTokenId(tokenId) || isUpfrontCoveredCallTokenId(tokenId)
 
-/** Deposited backing and additional funding for Earn's covered call positions. */
+/**
+ * Deposited backing and additional funding for Earn's covered call positions.
+ *
+ * An upfront call is opened from a deposit of the asset alone, so it must stay backed
+ * by its size times the mint buffer; the costs paid from that deposit are not owed back.
+ */
 export function getEarnCollateralFunding({
   positions,
   collateral0,
@@ -14,6 +20,7 @@ export function getEarnCollateralFunding({
   walletBalance,
   requestedAmount,
   expectedLegCount,
+  mintBuffer = DEFAULT_MINT_BUFFER,
 }: {
   positions: readonly { tokenId: bigint; positionSize: bigint }[]
   collateral0: bigint
@@ -22,6 +29,8 @@ export function getEarnCollateralFunding({
   walletBalance: bigint
   requestedAmount: bigint
   expectedLegCount?: bigint
+  /** The pool's live mint buffer; defaults to the deployed RiskEngine's. */
+  mintBuffer?: MintBufferRatio
 }) {
   if (walletBalance < 0n || requestedAmount < 0n) throw new RangeError('Invalid funding amount')
   let legCount = 0n
@@ -32,7 +41,11 @@ export function getEarnCollateralFunding({
     legCount += BigInt(legs.length)
     if (!isEarnBackedCall(position.tokenId)) continue
     const call = legs.find((leg) => leg.width > 0n && leg.asset === assetIdx)
-    if (call) coveredNotional += position.positionSize * call.optionRatio
+    if (!call) continue
+    const notional = position.positionSize * call.optionRatio
+    coveredNotional += isUpfrontCoveredCallTokenId(position.tokenId)
+      ? applyMintBuffer(notional, mintBuffer)
+      : notional
   }
   if (expectedLegCount !== undefined && legCount !== expectedLegCount)
     throw new Error('Incomplete position list. Refresh collateral before continuing.')

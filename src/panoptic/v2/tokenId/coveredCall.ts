@@ -2,6 +2,7 @@ import Decimal from 'decimal.js'
 
 import { tickToSqrtPriceX96 } from '../formatters/tick'
 import { getLegLiquidityRange, getLegTokenInventory } from '../greeks/legLiquidity'
+import { type MintBufferRatio, DEFAULT_MINT_BUFFER } from '../reads/mintBuffer'
 import type { CollateralTracker, Pool } from '../types'
 import { createTokenIdBuilder } from './builder'
 import { decodeTokenId } from './decode'
@@ -34,6 +35,34 @@ export function computeLoanStrikeForNotional({
 export function getCoveredCallAdvance(positionSize: bigint, loanStrike: bigint, assetIdx: 0n | 1n) {
   const sqrt = tickToSqrtPriceX96(assetIdx === 0n ? loanStrike : -loanStrike)
   return (positionSize * sqrt * sqrt) / (1n << 192n)
+}
+
+/**
+ * The quote tokens a covered call's credit leg locks, as the contract moves them: a
+ * width-0 leg is priced as a two-spacing range around its strike, rounded up.
+ */
+export function getCoveredCallCreditNotional({
+  positionSize,
+  creditStrike,
+  assetIdx,
+  tickSpacing,
+}: {
+  positionSize: bigint
+  creditStrike: bigint
+  assetIdx: 0n | 1n
+  tickSpacing: bigint
+}) {
+  const { sqrtLower, sqrtUpper, liquidity } = getLegLiquidityRange(
+    { asset: assetIdx, optionRatio: COVERED_CALL_CREDIT_RATIO, strike: creditStrike, width: 2n },
+    positionSize,
+    tickSpacing,
+  )
+  const span = sqrtUpper - sqrtLower
+  const divCeil = (numerator: bigint, denominator: bigint) =>
+    (numerator + denominator - 1n) / denominator
+  return assetIdx === 0n
+    ? divCeil(liquidity * span, 1n << 96n)
+    : divCeil(divCeil((liquidity << 96n) * span, sqrtUpper), sqrtLower)
 }
 
 export function buildCoveredCallTokenId({
@@ -93,6 +122,28 @@ export function isEarnCoveredCallTokenId(tokenId: bigint): boolean {
 }
 
 /**
+ * The largest covered call a deposit of the asset alone can open.
+ *
+ * An in-range call's requirement is its full size and the mint must clear it times
+ * the RiskEngine's mint buffer, after the opening's swap fee, slippage and commission
+ * (`costBps` of the size) are paid from the same deposit. The rest of the deposit stays
+ * in the account as collateral.
+ */
+export function getMaxCoveredCallSize(
+  deposit: bigint,
+  {
+    costBps = 50n,
+    mintBuffer = DEFAULT_MINT_BUFFER,
+  }: { costBps?: bigint; mintBuffer?: MintBufferRatio } = {},
+): bigint {
+  if (deposit < 0n || costBps < 0n) throw new RangeError('Invalid covered call deposit')
+  const { numerator, denominator } = mintBuffer
+  // size * (buffer + cost) <= deposit, with the buffer rounded up per token on-chain.
+  const size = (deposit * denominator * 10_000n) / (numerator * 10_000n + costBps * denominator)
+  return size > 0n ? size - 1n : 0n
+}
+
+/**
  * A short call whose mint-time surplus is locked as a quote-token credit until close.
  * Mint with a swap so the asset left over after funding the call's range buys the credit;
  * swap fees and commission are paid from collateral on top.
@@ -105,6 +156,7 @@ export function buildUpfrontCoveredCallTokenId({
   tickSpacing,
   positionSize,
   currentTick,
+  heldTokenIds = [],
 }: {
   poolId: bigint
   assetIdx: 0n | 1n
@@ -113,6 +165,8 @@ export function buildUpfrontCoveredCallTokenId({
   tickSpacing: bigint
   positionSize: bigint
   currentTick: bigint
+  /** Positions the account already holds; the call gets an id that is none of them. */
+  heldTokenIds?: readonly bigint[]
 }) {
   const quoteIdx = assetIdx === 0n ? 1n : 0n
   const call = {
@@ -127,17 +181,17 @@ export function buildUpfrontCoveredCallTokenId({
   const quoteOwed = getLegTokenInventory(call, currentTick, positionSize, tickSpacing, quoteIdx)
   const targetNotional = getCoveredCallAdvance(assetSurplus, currentTick, assetIdx) - quoteOwed
   const creditSize = positionSize * COVERED_CALL_CREDIT_RATIO
-  const creditStrike = computeLoanStrikeForNotional({
+  const targetStrike = computeLoanStrikeForNotional({
     positionSize: creditSize,
     targetNotional,
     assetIdx,
   })
-  if (creditStrike === undefined)
+  if (targetStrike === undefined)
     throw new RangeError(
       'Upfront covered calls cannot be minted while the call is fully out of the money',
     )
-  return {
-    tokenId: createTokenIdBuilder(poolId)
+  const encode = (creditStrike: bigint) =>
+    createTokenIdBuilder(poolId)
       .addCall({ asset: assetIdx, optionRatio: 1n, isLong: false, strike, width })
       .addCredit({
         asset: assetIdx,
@@ -145,9 +199,28 @@ export function buildUpfrontCoveredCallTokenId({
         strike: creditStrike,
         optionRatio: COVERED_CALL_CREDIT_RATIO,
       })
-      .build(),
+      .build()
+  // A second call at the same strike and price would reuse the first one's id. Each tick
+  // the credit moves changes its notional by a basis point, so take the nearest free one.
+  let creditStrike = targetStrike
+  let tokenId = encode(creditStrike)
+  for (
+    let offset = 1n;
+    heldTokenIds.includes(tokenId);
+    offset = offset > 0n ? -offset : 1n - offset
+  ) {
+    creditStrike = targetStrike - offset
+    tokenId = encode(creditStrike)
+  }
+  return {
+    tokenId,
     creditStrike,
-    upfrontQuote: getCoveredCallAdvance(creditSize, creditStrike, assetIdx),
+    upfrontQuote: getCoveredCallCreditNotional({
+      positionSize,
+      creditStrike,
+      assetIdx,
+      tickSpacing,
+    }),
   }
 }
 

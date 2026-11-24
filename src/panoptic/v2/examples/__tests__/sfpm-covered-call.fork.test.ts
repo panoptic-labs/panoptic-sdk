@@ -31,6 +31,7 @@ import { mainnet } from 'viem/chains'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { requireChainDeployment } from '../../../../hypoVault/chainDeployments'
+import { getUniswapV3PoolInfo } from '../../reads/uniswapPool'
 import {
   type SfpmCoveredCallCall,
   executeSfpmCoveredCall,
@@ -144,6 +145,7 @@ async function simulateThenSend(call: SfpmCoveredCallCall) {
 }
 
 async function open(assetIdx: 0n | 1n, deposit: bigint, strike: bigint) {
+  const pool = await getUniswapV3PoolInfo({ client, poolAddress: POOL })
   const plan = planSfpmCoveredCallOpen({
     sfpmAddress: SFPM,
     poolAddress: POOL,
@@ -152,12 +154,9 @@ async function open(assetIdx: 0n | 1n, deposit: bigint, strike: bigint) {
     strike,
     width: WIDTH,
     deposit,
-    currentTick: await currentTick(),
-    liquidity: await client.readContract({
-      address: POOL,
-      abi: poolAbi,
-      functionName: 'liquidity',
-    }),
+    currentTick: BigInt(pool.currentTick),
+    sqrtPriceX96: pool.sqrtPriceX96,
+    liquidity: pool.liquidity,
     fee: FEE,
     slippageBps: SLIPPAGE_BPS,
   })

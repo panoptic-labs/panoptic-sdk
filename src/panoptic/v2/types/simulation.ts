@@ -46,7 +46,15 @@ export interface TokenFlow {
  * don't use the PanopticPool.multicall token flow measurement.
  */
 export type SimulationResult<T> =
-  | { success: true; data: T; gasEstimate: bigint; tokenFlow?: TokenFlow; _meta: BlockMeta }
+  | {
+      success: true
+      data: T
+      gasEstimate: bigint
+      /** Gas each transaction simulated ahead of this one used, in order. */
+      precedingGasUsed?: bigint[]
+      tokenFlow?: TokenFlow
+      _meta: BlockMeta
+    }
   | { success: false; error: PanopticError; _meta: BlockMeta }
 
 /**

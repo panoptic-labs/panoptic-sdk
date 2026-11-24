@@ -29,6 +29,12 @@ export interface SettleSequenceTarget {
   positionIdList: bigint[]
   /** The position to settle streamia on (reordered to the end of the list) */
   tokenId: bigint
+  /**
+   * Force exercise `tokenId` instead of only settling it: the buyer's long is
+   * closed, freeing the chunk liquidity it was holding. Later targets of the
+   * same buyer see the list without it.
+   */
+  exercise?: boolean
 }
 
 /**
@@ -70,6 +76,12 @@ export interface SettleSequenceCallsParams {
   dispatch?: DispatchIntent
   /** Packed value for using streamia as collateral in the settles */
   usePremiaAsCollateral?: bigint
+  /**
+   * Optional dispatch of the caller's own run before every target, such as a
+   * funding swap that sources the token the exercise fees are paid in. It must
+   * leave the caller's position list as `positionIdListFrom`.
+   */
+  leadingDispatch?: DispatchIntent
 }
 
 /**
@@ -77,28 +89,68 @@ export interface SettleSequenceCallsParams {
  * `dispatchFrom` per target (equal To/ToFinal lists, settled tokenId last),
  * then the caller's own close `dispatch` when provided.
  *
- * A pure settle changes no position list, so targets need no cross-call
- * bookkeeping (unlike a force-exercise sequence).
+ * A settle target leaves its buyer's list unchanged; an `exercise` target
+ * removes the exercised long from it for any later call against that buyer.
  */
 export function buildSettleSequenceCalls(params: SettleSequenceCallsParams): Hex[] {
-  const { positionIdListFrom, targets, close, dispatch, usePremiaAsCollateral = 0n } = params
+  const {
+    positionIdListFrom,
+    targets,
+    close,
+    dispatch,
+    usePremiaAsCollateral = 0n,
+    leadingDispatch,
+  } = params
 
   if (close !== undefined && dispatch !== undefined) {
     throw new PanopticError('SettleSequence: provide either `close` or `dispatch`, not both')
   }
 
-  if (targets.length === 0 && close === undefined && dispatch === undefined) {
-    throw new PanopticError('SettleSequence: nothing to do (no targets, close, or dispatch)')
+  if (
+    targets.length === 0 &&
+    leadingDispatch === undefined &&
+    close === undefined &&
+    dispatch === undefined
+  ) {
+    throw new PanopticError(
+      'SettleSequence: nothing to do (no targets, leading dispatch, close, or dispatch)',
+    )
   }
 
-  const calls: Hex[] = targets.map((target) => {
-    const orderedList = orderListForSettle(target.positionIdList, target.tokenId)
-    return encodeFunctionData({
+  const encodeDispatch = (intent: DispatchIntent): Hex =>
+    encodeFunctionData({
       abi: panopticPoolV2Abi,
-      functionName: 'dispatchFrom',
-      args: [positionIdListFrom, target.user, orderedList, orderedList, usePremiaAsCollateral],
+      functionName: 'dispatch',
+      args: [
+        intent.positionIdList,
+        intent.finalPositionIdList,
+        intent.positionSizes,
+        intent.tickAndSpreadLimits.map(
+          (t) => [Number(t[0]), Number(t[1]), Number(t[2])] as readonly [number, number, number],
+        ),
+        intent.usePremiaAsCollateral,
+        intent.builderCode,
+      ],
     })
-  })
+
+  const calls: Hex[] = leadingDispatch !== undefined ? [encodeDispatch(leadingDispatch)] : []
+  // An exercise removes the long from its buyer's list, so later calls against
+  // the same buyer must hash the list the previous call left behind.
+  const listsByUser = new Map<string, bigint[]>()
+  for (const target of targets) {
+    const key = target.user.toLowerCase()
+    const held = listsByUser.get(key) ?? target.positionIdList
+    const orderedList = orderListForSettle(held, target.tokenId)
+    const finalList = target.exercise ? held.filter((id) => id !== target.tokenId) : orderedList
+    calls.push(
+      encodeFunctionData({
+        abi: panopticPoolV2Abi,
+        functionName: 'dispatchFrom',
+        args: [positionIdListFrom, target.user, orderedList, finalList, usePremiaAsCollateral],
+      }),
+    )
+    listsByUser.set(key, finalList)
+  }
 
   if (close !== undefined) {
     const {
@@ -126,24 +178,7 @@ export function buildSettleSequenceCalls(params: SettleSequenceCallsParams): Hex
     )
   }
 
-  if (dispatch !== undefined) {
-    calls.push(
-      encodeFunctionData({
-        abi: panopticPoolV2Abi,
-        functionName: 'dispatch',
-        args: [
-          dispatch.positionIdList,
-          dispatch.finalPositionIdList,
-          dispatch.positionSizes,
-          dispatch.tickAndSpreadLimits.map(
-            (t) => [Number(t[0]), Number(t[1]), Number(t[2])] as readonly [number, number, number],
-          ),
-          dispatch.usePremiaAsCollateral,
-          dispatch.builderCode,
-        ],
-      }),
-    )
-  }
+  if (dispatch !== undefined) calls.push(encodeDispatch(dispatch))
 
   return calls
 }

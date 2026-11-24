@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
 import { tickToSqrtPriceX96 } from '../formatters/tick'
 import { getLegTokenInventory } from '../greeks/legLiquidity'
+import { applyMintBuffer } from '../reads/mintBuffer'
 import { getPositionMintFunding } from '../reads/positionMintFunding'
 import { createTokenIdBuilder } from './builder'
 import {
@@ -16,6 +17,7 @@ import {
   findCoveredCallTokenIds,
   getCoveredCallAdvance,
   getCoveredCallOutcome,
+  getMaxCoveredCallSize,
   hasCoveredCallFingerprint,
   isCoveredCallTokenId,
   isEarnCoveredCallTokenId,
@@ -330,6 +332,24 @@ describe('upfront covered call', () => {
     expect(isCoveredCallTokenId(built.tokenId)).toBe(true)
   })
 
+  it('takes the nearest credit strike whose id the account does not hold', () => {
+    const { sign, ...args } = market(0n)
+    const request = { ...args, positionSize: size, currentTick: args.strike + sign * 800n }
+    const first = buildUpfrontCoveredCallTokenId(request)
+    const second = buildUpfrontCoveredCallTokenId({ ...request, heldTokenIds: [first.tokenId] })
+    expect(second.tokenId).not.toBe(first.tokenId)
+    expect(second.creditStrike).toBe(first.creditStrike - 1n)
+    expect(isUpfrontCoveredCallTokenId(second.tokenId)).toBe(true)
+    // One tick of the credit is a basis point of its notional.
+    const moved = second.upfrontQuote - first.upfrontQuote
+    expect((moved < 0n ? -moved : moved) * 5_000n).toBeLessThan(first.upfrontQuote)
+    const third = buildUpfrontCoveredCallTokenId({
+      ...request,
+      heldTokenIds: [first.tokenId, second.tokenId],
+    })
+    expect(third.creditStrike).toBe(first.creditStrike + 1n)
+  })
+
   it('is distinct from the other covered call shapes', () => {
     const { sign: _sign, ...args } = market(1n)
     expect(
@@ -434,5 +454,27 @@ describe('covered call fingerprint', () => {
     const plain = createTokenIdBuilder(poolId).addCall(call).build()
     expect(findCoveredCallTokenIds([plain, fingerprinted])).toEqual(new Set([fingerprinted]))
     expect(isUpfrontCoveredCallTokenId(fingerprinted)).toBe(true)
+  })
+})
+
+describe('getMaxCoveredCallSize', () => {
+  const deposit = 500n * 10n ** 18n
+
+  it('leaves room for the 1.075 mint buffer and the opening costs', () => {
+    const size = getMaxCoveredCallSize(deposit, { costBps: 50n })
+    expect(applyMintBuffer(size) + (size * 50n) / 10_000n).toBeLessThanOrEqual(deposit)
+    const larger = size + deposit / 10_000n
+    expect(applyMintBuffer(larger) + (larger * 50n) / 10_000n).toBeGreaterThan(deposit)
+    // 500 / (1.075 + 0.005)
+    expect(size).toBe(462_962_962_962_962_962_961n)
+  })
+
+  it('follows the live buffer and rejects negative inputs', () => {
+    const live = { numerator: 11_000_000n, denominator: 10_000_000n }
+    expect(getMaxCoveredCallSize(deposit, { mintBuffer: live })).toBeLessThan(
+      getMaxCoveredCallSize(deposit),
+    )
+    expect(getMaxCoveredCallSize(0n)).toBe(0n)
+    expect(() => getMaxCoveredCallSize(-1n)).toThrow(RangeError)
   })
 })

@@ -5,6 +5,7 @@
 export type { LadderStrike, StrikeClassification, StrikeOrientation } from './ladder'
 export {
   classifyStrike,
+  inRangeLadderStrikes,
   ladderStrikeSequence,
   resolveLadderStrike,
   STRIKE_LADDER_TARGET_STRIKES,

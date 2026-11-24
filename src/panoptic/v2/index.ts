@@ -953,10 +953,20 @@ export {
 // Simulation Functions
 // ============================================================================
 export type {
+  AssetOnlyCoveredCallOpenPlan,
   BuildCreditWrappedDispatchParams,
   BuildTemporaryLoanRecoveryDispatchParams,
   BuildTokenShortfallRecoveryDispatchParams,
   ClosePremiumProtectionSimulation,
+  CoveredCallCloseAmendment,
+  CoveredCallClosePlan,
+  CoveredCallCloseSequence,
+  CoveredCallCloseUnavailableReason,
+  CoveredCallFunding,
+  CoveredCallOpenAmendment,
+  CoveredCallOpenUnavailable,
+  CoveredCallOpenUnavailableReason,
+  CoveredCallSettlement,
   CreditWrapDirection,
   CreditWrapPlacement,
   DispatchIntent,
@@ -965,6 +975,8 @@ export type {
   OneTokenFlowQuoteParams,
   OneTokenFlowResult,
   OneTokenFlowUnavailableReason,
+  PlanAssetOnlyCoveredCallOpenParams,
+  PlanCoveredCallCloseParams,
   SettlePremiumBatchResult,
   SettlePremiumBatchTargetResult,
   SettleSequenceSimulation,
@@ -989,6 +1001,9 @@ export type {
   SimulateWithdrawParams,
   SimulateWithTokenFlowParams,
   SimulateWithTokenFlowResult,
+  SwapFundedMintQuote,
+  SwapFundedMintQuoteParams,
+  SwapFundedMintResult,
   SwapSimulation,
   TemporaryLoanRecoveryQuote,
   TemporaryLoanRecoveryQuoteParams,
@@ -1009,10 +1024,15 @@ export {
   getNotEnoughTokensError,
   getPremiumDustTolerance,
   getTokenShortfallAmount,
+  planAssetOnlyCoveredCallOpen,
+  planCoveredCallClose,
+  PoolLiquidityShortfallError,
   quoteOneTokenFlow,
+  quoteSwapFundedMint,
   quoteTemporaryLoanRecovery,
   quoteTokenShortfallRecovery,
   quoteTokenShortfallSwap,
+  resolveCoveredCallSettlement,
   simulateBatchDispatch,
   simulateClosePosition,
   simulateClosePremiumProtection,
@@ -1152,6 +1172,7 @@ export {
 export type { LadderStrike, StrikeClassification, StrikeOrientation } from './strike'
 export {
   classifyStrike,
+  inRangeLadderStrikes,
   ladderStrikeSequence,
   resolveLadderStrike,
   STRIKE_LADDER_TARGET_STRIKES,
@@ -1364,6 +1385,12 @@ export {
   getCollateralCurveInputs,
 } from './reads/collateralCurve'
 export {
+  getCoveredCallCapitalExclusion,
+  getCoveredCallOpeningCapital,
+} from './reads/coveredCallCapital'
+export { getCoveredCallClosingValue } from './reads/coveredCallClosingValue'
+export { getCoveredCallOpeningDeposit } from './reads/coveredCallOpeningDeposit'
+export {
   type CoveredCallPayment,
   type CoveredCallWithdrawal,
   getCoveredCallPayments,
@@ -1384,6 +1411,7 @@ export {
   preparePositionValueCurve,
 } from './reads/positionValueCurve'
 export { getPositionVolatilityHistory } from './reads/positionVolatilityHistory'
+export { getShortOptionFeeMultipliers } from './reads/shortOptionFeeMultipliers'
 export {
   buildCoveredCallPositions,
   buildCoveredCallTokenId,
@@ -1394,14 +1422,17 @@ export {
   estimateCoveredCallPremium,
   findCoveredCallTokenIds,
   getCoveredCallAdvance,
+  getCoveredCallCreditNotional,
   getCoveredCallOutcome,
   getEarnCoveredCallLiquidity,
+  getMaxCoveredCallSize,
   hasCoveredCallFingerprint,
   isCoveredCallTokenId,
   isEarnCoveredCallTokenId,
   isUpfrontCoveredCallTokenId,
 } from './tokenId/coveredCall'
 export { getEarnCoveredCallCloseSummary } from './tokenId/coveredCallCloseSummary'
+export { projectCoveredCallFees } from './tokenId/coveredCallFeeProjection'
 export { getCoveredCallPerformance } from './tokenId/coveredCallPerformance'
 export {
   allocateCoveredCallCollateral,
@@ -1416,4 +1447,10 @@ export {
   buildCoveredCallResizeDispatch,
   coveredCallSiblingTokenId,
 } from './tokenId/coveredCallResize'
+export {
+  getCoveredCallDepositReturn,
+  getCoveredCallMarkToMarket,
+  getCoveredCallNotional,
+  getCoveredCallPositionProceeds,
+} from './tokenId/coveredCallReturn'
 export { type ResizeCoveredCallParams, resizeCoveredCall } from './writes/coveredCallResize'

@@ -32,11 +32,8 @@ export interface PlanSfpmCoveredCallOpenParams {
   /** Asset the user locks */
   deposit: bigint
   currentTick: bigint
-  /**
-   * The pool's exact `slot0` sqrt price. Sizes the mint at the real price inside the tick;
-   * without it the price is taken at `currentTick`'s lower boundary.
-   */
-  sqrtPriceX96?: bigint
+  /** Exact `slot0` sqrt price from the same pool snapshot as `currentTick` and `liquidity`. */
+  sqrtPriceX96: bigint
   /** The pool's active liquidity, which sets the swap's price impact */
   liquidity: bigint
   /** Uniswap fee tier in hundredths of a bip (3000 = 0.30%) */
@@ -58,7 +55,11 @@ export interface SfpmCoveredCallOpen {
   positionSize: bigint
   /** Quote token bought for the range; zero when the range holds only the asset. */
   quoteBought: bigint
-  /** Asset the account should approve: the expected spend plus the slippage margin, at most `deposit`. */
+  /**
+   * The most the plan expects to spend: the expected spend plus the slippage margin, at most
+   * `deposit`. Approving exactly this makes it a hard ceiling; under a larger or standing
+   * approval the only on-chain bound is the tick band.
+   */
   maxAssetIn: bigint
 }
 
@@ -134,9 +135,10 @@ function quoteSwap(
  * When the price is inside the range, the call also holds some quote token. The
  * multicall first buys that quote with an exact-output SFPM swap paid in the
  * asset, then mints the range at the price the swap leaves. When it swaps, the
- * size leaves a `slippageBps` margin of the deposit unspent; approve the SFPM for exactly
- * {@link SfpmCoveredCallOpen.maxAssetIn} so a worse fill reverts instead of
- * pulling more. Rounding dust stays in the wallet.
+ * size leaves a `slippageBps` margin of the deposit unspent. The tick band bounds the fill's
+ * price; a caller that also wants a hard ceiling on the asset spent approves the SFPM for
+ * exactly {@link SfpmCoveredCallOpen.maxAssetIn}, so a worse fill reverts instead of pulling
+ * more. Rounding dust stays in the wallet.
  */
 export function planSfpmCoveredCallOpen(
   params: PlanSfpmCoveredCallOpenParams,
@@ -167,7 +169,9 @@ export function planSfpmCoveredCallOpen(
   }
   const distance = slippageBpsToTickDistance(slippageBps)
   if (distance < 1n) throw new PanopticValidationError('slippage must cover at least one tick')
-  const sqrtPrice = params.sqrtPriceX96 ?? tickToSqrtPriceX96(currentTick)
+  const sqrtPrice = params.sqrtPriceX96
+  if (sqrtPrice === undefined || sqrtPrice <= 0n)
+    throw new PanopticValidationError('sqrtPriceX96 must be positive')
 
   const assetNeeded = (size: bigint) => {
     const quote = mintAmounts(leg, size, tickSpacing, sqrtPrice)[Number(quoteIdx)] ?? 0n

@@ -32,7 +32,10 @@ export async function assertDispatchWithdrawal({
   requiredWithdrawal: RequiredWithdrawal
   tokenFlow?: TokenFlow
   blockNumber?: bigint
-  settleSequence?: Pick<SettleSequenceCallsParams, 'positionIdListFrom' | 'targets'>
+  settleSequence?: Pick<
+    SettleSequenceCallsParams,
+    'positionIdListFrom' | 'targets' | 'leadingDispatch'
+  >
 }) {
   if (
     requiredWithdrawal.assets < 0n ||

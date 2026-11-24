@@ -1,11 +1,15 @@
 import { type Address, type PublicClient, isAddress, isHex } from 'viem'
 
+import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
 import { NotEnoughTokensError, PanopticError, parsePanopticError } from '../errors'
-import { tickLimits } from '../formatters/tick'
+import { tickLimits, tickToSqrtPriceX96 } from '../formatters/tick'
+import { getLegLiquidityRange } from '../greeks/legLiquidity'
 import { getPool } from '../reads/pool'
+import { decodeTokenId } from '../tokenId/decode'
 import type { BlockMeta, DispatchSimulation, SimulationResult, TokenFlow } from '../types'
 import { convertToTokenIndex } from '../utils/priceConvert'
 import { buildUniqueCredit } from '../writes/loanUtils'
+import type { TickAndSpreadLimits } from '../writes/position'
 import {
   type CreditWrapDirection,
   type DispatchIntent,
@@ -20,7 +24,10 @@ import { getEarnMintCalls, getEarnRecoveryInputBudget } from './earnRecoveryBudg
 import { type SimulateDispatchParams, simulateDispatch } from './simulateDispatch'
 
 const BPS_DENOMINATOR = 10_000n
-const MAX_RECOVERY_QUOTE_ATTEMPTS = 8
+const MAX_RECOVERY_QUOTE_ATTEMPTS = 12
+/** How far a pool-funded swap may overshoot its post-swap requirement before it is resized. */
+const POOL_FUNDING_OVERSHOOT_BPS = 25n
+const MAX_REFUND_ATTEMPTS = 3
 
 export type { DispatchIntent }
 
@@ -57,6 +64,16 @@ export interface TokenShortfallRecoveryQuote {
   tokenOut: Address
   /** Swap construction used by the temporary credit wrapper. */
   direction: CreditWrapDirection
+  /**
+   * `tokenOut` sold back after a V3 mint the PanopticPool could not front: the pool
+   * must hold the range's gross amount, while the account is charged only its share.
+   */
+  refundAmount?: bigint
+  /**
+   * `tokenOut` left in the account because the sell-back above could not be built. The
+   * mint still succeeds; the remainder stays withdrawable collateral.
+   */
+  unrefundedAmount?: bigint
   /**
    * Exact amount of `tokenOut` the temporary credit sources. Covers the whole
    * dispatch, not just the first charge that reverted — a batch charges
@@ -138,19 +155,57 @@ function buildPrefixedExactInputRecoveryDispatch(
 }
 
 /**
+ * The PanopticPool itself could not pay Uniswap: on a V3 market the mint callback
+ * pulls the range's tokens from the pool before any swap-at-mint refills them.
+ */
+export class PoolLiquidityShortfallError extends NotEnoughTokensError {
+  readonly fundingStage = 'pool-liquidity'
+}
+
+/**
  * Extract a fully-decoded `NotEnoughTokens` revert from an arbitrary error.
+ *
+ * With `poolAddress`, a `TransferFailed` paid from that PanopticPool is returned
+ * as a {@link PoolLiquidityShortfallError}.
  *
  * Returns `null` when the error is something else, or when only the 4-byte
  * selector could be matched (the parser's fallback path constructs the error
  * with undefined args, which is not actionable).
  */
-export function getNotEnoughTokensError(error: unknown): NotEnoughTokensError | null {
+export function getNotEnoughTokensError(
+  error: unknown,
+  poolAddress?: Address,
+): NotEnoughTokensError | null {
   const visited = new Set<unknown>()
   let current: unknown = error
 
   while (current !== undefined && current !== null && !visited.has(current)) {
     visited.add(current)
     const decoded = parsePanopticError(current)
+    const transfer =
+      current instanceof Error && current.name === 'TransferFailedError' ? current : decoded?.error
+    if (
+      poolAddress !== undefined &&
+      transfer?.name === 'TransferFailedError' &&
+      'from' in transfer &&
+      typeof transfer.from === 'string' &&
+      transfer.from.toLowerCase() === poolAddress.toLowerCase() &&
+      'token' in transfer &&
+      typeof transfer.token === 'string' &&
+      isAddress(transfer.token) &&
+      'amount' in transfer &&
+      typeof transfer.amount === 'bigint' &&
+      'balance' in transfer &&
+      typeof transfer.balance === 'bigint' &&
+      // A failure with enough balance is a token problem, not missing liquidity.
+      transfer.amount > transfer.balance
+    )
+      return new PoolLiquidityShortfallError(
+        transfer.token,
+        transfer.amount,
+        transfer.balance,
+        transfer,
+      )
     // Public entry points can carry separate class identities after bundling.
     const candidate =
       current instanceof Error && current.name === 'NotEnoughTokensError' ? current : decoded?.error
@@ -165,10 +220,13 @@ export function getNotEnoughTokensError(error: unknown): NotEnoughTokensError | 
       typeof candidate.assetBalance === 'bigint'
     ) {
       if (candidate instanceof NotEnoughTokensError) return candidate
+      const stage = 'fundingStage' in candidate ? candidate.fundingStage : undefined
       const Constructor =
-        'fundingStage' in candidate && candidate.fundingStage === 'withdrawal'
+        stage === 'withdrawal'
           ? WithdrawalShortfallError
-          : NotEnoughTokensError
+          : stage === 'pool-liquidity'
+            ? PoolLiquidityShortfallError
+            : NotEnoughTokensError
       return new Constructor(
         candidate.tokenAddress,
         candidate.assetsRequested,
@@ -186,6 +244,52 @@ export function getNotEnoughTokensError(error: unknown): NotEnoughTokensError | 
           : undefined
   }
   return null
+}
+
+/** Turn swap-at-mint off for the dispatch's new positions; burns keep their settlement. */
+function withoutMintSwaps(
+  dispatch: DispatchIntent,
+  existingPositionIds: readonly bigint[],
+): DispatchIntent {
+  const held = new Set(existingPositionIds)
+  const tickAndSpreadLimits = dispatch.tickAndSpreadLimits.map(
+    ([low, high, spread], index): TickAndSpreadLimits => {
+      const tokenId = dispatch.positionIdList[index]
+      const mints = tokenId !== undefined && !held.has(tokenId)
+      if (tokenId !== undefined) held.add(tokenId)
+      return mints && low > high ? [high, low, spread] : [low, high, spread]
+    },
+  )
+  return { ...dispatch, tickAndSpreadLimits }
+}
+
+/**
+ * Net `tokenIndex` that the dispatch's new ranges deposit into Uniswap at `tick`:
+ * short legs add liquidity, long legs remove it.
+ */
+function mintedRangeAmount(
+  dispatch: DispatchIntent,
+  existingPositionIds: readonly bigint[],
+  tick: bigint,
+  tickSpacing: bigint,
+  tokenIndex: 0n | 1n,
+): bigint {
+  const held = new Set(existingPositionIds)
+  const sqrtPrice = tickToSqrtPriceX96(tick)
+  let total = 0n
+  dispatch.positionIdList.forEach((tokenId, index) => {
+    if (held.has(tokenId)) return
+    held.add(tokenId)
+    const size = dispatch.positionSizes[index] ?? 0n
+    for (const leg of decodeTokenId(tokenId).legs) {
+      if (leg.width === 0n) continue
+      const { sqrtLower, sqrtUpper, liquidity } = getLegLiquidityRange(leg, size, tickSpacing)
+      const amounts = getAmountsForLiquidity(sqrtPrice, sqrtLower, sqrtUpper, liquidity)
+      const amount = tokenIndex === 0n ? amounts.amount0 : amounts.amount1
+      total += leg.isLong ? -amount : amount
+    }
+  })
+  return total
 }
 
 function maximumAmountIn(estimatedAmountIn: bigint, slippageBps: bigint): bigint {
@@ -211,22 +315,31 @@ function getOutputAmount(tokenFlow: TokenFlow, tokenOutIndex: 0n | 1n): bigint {
   return delta > 0n ? delta : 0n
 }
 
-export function getTokenShortfallAmount(error: unknown) {
-  const shortfall = getNotEnoughTokensError(error)
+export function getTokenShortfallAmount(
+  error: unknown,
+  poolAddress?: Address,
+):
+  | { tokenAddress: Address; amount: bigint; fundingStage?: 'withdrawal' | 'pool-liquidity' }
+  | undefined {
+  const shortfall = getNotEnoughTokensError(error, poolAddress)
   if (!shortfall || shortfall.assetsRequested <= shortfall.assetBalance) return undefined
+  const fundingStage =
+    shortfall instanceof WithdrawalShortfallError
+      ? ('withdrawal' as const)
+      : shortfall instanceof PoolLiquidityShortfallError
+        ? ('pool-liquidity' as const)
+        : undefined
   return {
     tokenAddress: shortfall.tokenAddress,
     amount: shortfall.assetsRequested - shortfall.assetBalance,
-    ...(shortfall instanceof WithdrawalShortfallError
-      ? { fundingStage: 'withdrawal' as const }
-      : {}),
+    ...(fundingStage ? { fundingStage } : {}),
   }
 }
 
 export async function quoteTokenShortfallRecovery(
   params: TokenShortfallRecoveryQuoteParams,
 ): Promise<TokenShortfallRecoveryResult> {
-  const initialShortfallError = getNotEnoughTokensError(params.error)
+  const initialShortfallError = getNotEnoughTokensError(params.error, params.poolAddress)
   if (initialShortfallError === null) {
     return { available: false, reason: 'not-token-shortfall' }
   }
@@ -292,6 +405,12 @@ export async function quoteTokenShortfallRecovery(
   }
 
   const tokenInIndex = tokenOutIndex === 0n ? 1n : 0n
+  // The pool cannot front the range's tokens, so the funding swap must complete
+  // before the mints, which then no longer need to swap themselves.
+  const fundsPoolLiquidity = initialShortfallError instanceof PoolLiquidityShortfallError
+  const dispatch = fundsPoolLiquidity
+    ? withoutMintSwaps(params.dispatch, params.existingPositionIds)
+    : params.dispatch
   const withdrawal = params.requiredWithdrawal
   if (withdrawal && (withdrawal.assets < 0n || withdrawal.tokenIndex !== tokenOutIndex))
     return {
@@ -311,14 +430,14 @@ export async function quoteTokenShortfallRecovery(
   const refreshEarnFunding =
     withdrawal !== undefined &&
     withdrawal.assets > 0n &&
-    getEarnMintCalls(params.dispatch, params.existingPositionIds, tokenOutIndex) !== undefined
+    getEarnMintCalls(dispatch, params.existingPositionIds, tokenOutIndex) !== undefined
   if (refreshEarnFunding) {
     const current = await simulateDispatch({
       client: params.client,
       poolAddress: params.poolAddress,
       account: params.account,
       existingPositionIdList: params.existingPositionIds,
-      ...params.dispatch,
+      ...dispatch,
       settleSequence: params.settleSequence,
       measurePremia: true,
       blockNumber: targetBlockNumber,
@@ -335,7 +454,9 @@ export async function quoteTokenShortfallRecovery(
         tokenOutIndex === 0n ? current.tokenFlow.balanceAfter0 : current.tokenFlow.balanceAfter1
       shortfallError = new WithdrawalShortfallError(shortfallError.tokenAddress, reserve, balance)
     } else {
-      const currentError = current.success ? null : getNotEnoughTokensError(current.error)
+      const currentError = current.success
+        ? null
+        : getNotEnoughTokensError(current.error, params.poolAddress)
       if (!currentError || shortfallTokenIndex(currentError) !== tokenOutIndex)
         return {
           available: false,
@@ -383,22 +504,119 @@ export async function quoteTokenShortfallRecovery(
   const collisionIds = Array.from(
     new Set([
       ...params.existingPositionIds,
-      ...params.dispatch.positionIdList,
-      ...params.dispatch.finalPositionIdList,
+      ...dispatch.positionIdList,
+      ...dispatch.finalPositionIdList,
     ]),
   )
+
+  // A V3 pool must hold the range's gross quote amount before the mint charges the
+  // account its net share; selling the remainder back leaves the account in one token.
+  const refundPoolFronting = async (
+    funded: DispatchIntent,
+    simulation: SimulationResult<DispatchSimulation> & { success: true; tokenFlow: TokenFlow },
+  ) => {
+    const ids = Array.from(new Set([...collisionIds, ...funded.positionIdList]))
+    const delta = tokenOutIndex === 0n ? simulation.tokenFlow.delta0 : simulation.tokenFlow.delta1
+    // Never sell back what the upfront withdrawal still needs.
+    const spare =
+      withdrawal && withdrawal.assets > 0n
+        ? (tokenOutIndex === 0n
+            ? simulation.tokenFlow.balanceAfter0
+            : simulation.tokenFlow.balanceAfter1) - reserve
+        : delta
+    let refundAmount = spare < delta ? spare : delta
+    for (let attempt = 0; attempt < MAX_REFUND_ATTEMPTS && refundAmount > 0n; attempt++) {
+      const credit = buildUniqueCredit(
+        pool.poolId,
+        tokenOutIndex,
+        tokenOutIndex,
+        pool.currentTick,
+        pool.tickSpacing,
+        ids,
+        refundAmount,
+      )
+      const refunded = buildCreditWrappedDispatch({
+        dispatch: funded,
+        creditTokenId: credit.tokenId,
+        creditPositionSize: credit.adjustedSize,
+        tickLimitLow,
+        tickLimitHigh,
+        direction: 'exact-in',
+        placement: 'append',
+      })
+      const result = await simulateDispatch({
+        client: params.client,
+        poolAddress: params.poolAddress,
+        account: params.account,
+        existingPositionIdList: params.existingPositionIds,
+        ...refunded,
+        settleSequence: params.settleSequence,
+        measurePremia: true,
+        blockNumber: targetBlockNumber,
+      })
+      if (result.success && result.tokenFlow !== undefined)
+        return {
+          dispatch: refunded,
+          simulation: { ...result, tokenFlow: result.tokenFlow },
+          refundAmount,
+        }
+      // Selling all of it leaves nothing for the refund credit's own commission.
+      const shortfall = result.success
+        ? null
+        : getNotEnoughTokensError(result.error, params.poolAddress)
+      if (
+        shortfall === null ||
+        shortfallTokenIndex(shortfall) !== tokenOutIndex ||
+        shortfall.deficit === 0n ||
+        shortfall.deficit >= refundAmount
+      )
+        break
+      refundAmount -= shortfall.deficit + 1n
+    }
+    return undefined
+  }
 
   const quotePrefixedExactInput = async (
     initialRequiredOutput: bigint,
   ): Promise<TokenShortfallRecoveryResult> => {
+    // The requirement measured at the current price, plus any shortfalls found since.
+    let baseOutput = initialRequiredOutput
     let requiredOutput = initialRequiredOutput
+    // A pool-funded mint opens its ranges at the price the funding swap leaves, so the
+    // swap is sized to that price's split rather than bought at spot and sold back.
+    const rangeAtSpot = fundsPoolLiquidity
+      ? mintedRangeAmount(
+          dispatch,
+          params.existingPositionIds,
+          pool.currentTick,
+          pool.tickSpacing,
+          tokenOutIndex,
+        )
+      : 0n
+    let previousSizing: { input: bigint; miss: bigint } | undefined
+    // The swap reports only its integer ending tick; the price sits somewhere in
+    // [tick, tick + 1), so size to the larger requirement and accept one tick of spread.
+    const outputAt = (tick: bigint | null) => {
+      if (!fundsPoolLiquidity || tick === null) return { target: baseOutput, spread: 0n }
+      const [low, high] = [tick, tick + 1n].map((t) =>
+        mintedRangeAmount(dispatch, params.existingPositionIds, t, pool.tickSpacing, tokenOutIndex),
+      ) as [bigint, bigint]
+      const range = low > high ? low : high
+      const target = baseOutput + range - rangeAtSpot
+      return { target: target > 0n ? target : 1n, spread: low > high ? low - high : high - low }
+    }
     const spotInput = convertToTokenIndex(
       requiredOutput,
       tokenOutIndex,
       tokenInIndex,
       pool.sqrtPriceX96,
     )
-    let creditInput = maximumAmountIn(spotInput > 0n ? spotInput : 1n, params.slippageBps)
+    // Pool-funded mints are sized from below so the excess sold stays at rounding.
+    let creditInput = fundsPoolLiquidity
+      ? spotInput > 0n
+        ? spotInput
+        : 1n
+      : maximumAmountIn(spotInput > 0n ? spotInput : 1n, params.slippageBps)
 
     for (let attempt = 0; attempt < MAX_RECOVERY_QUOTE_ATTEMPTS; attempt++) {
       const credit = buildUniqueCredit(
@@ -452,18 +670,35 @@ export async function quoteTokenShortfallRecovery(
       // sampled before the whole transaction, so it cannot see the settlement
       // proceeds that land ahead of this prefixed swap. The settlement-aware
       // recovery simulation below is the only honest test.
-      if (estimatedAmountOut < requiredOutput) {
+      const sized = outputAt(swapSimulation.tokenFlow.tickAfter)
+      requiredOutput = sized.target
+      const surplus = estimatedAmountOut - requiredOutput
+      const tolerance = fundsPoolLiquidity
+        ? ceilDiv(requiredOutput * POOL_FUNDING_OVERSHOOT_BPS, BPS_DENOMINATOR) + sized.spread
+        : undefined
+      if (surplus < 0n || (tolerance !== undefined && surplus > tolerance)) {
+        // The requirement moves with the swap's own price impact, so step along the
+        // secant of the surplus toward the middle of the accepted band.
+        const miss = surplus - (tolerance ?? 0n) / 2n
+        const secant =
+          tolerance !== undefined &&
+          previousSizing !== undefined &&
+          previousSizing.miss !== miss &&
+          previousSizing.input !== creditInput
+            ? creditInput -
+              (miss * (creditInput - previousSizing.input)) / (miss - previousSizing.miss)
+            : undefined
+        previousSizing = { input: creditInput, miss }
         creditInput =
-          estimatedAmountOut > 0n
-            ? ceilDiv(creditInput * requiredOutput, estimatedAmountOut) + 1n
-            : creditInput * 2n
+          secant !== undefined && secant > 0n
+            ? secant
+            : estimatedAmountOut > 0n
+              ? ceilDiv(creditInput * requiredOutput, estimatedAmountOut) + 1n
+              : creditInput * 2n
         continue
       }
 
-      const recoveredDispatch = buildPrefixedExactInputRecoveryDispatch({
-        ...wrapArgs,
-        dispatch: params.dispatch,
-      })
+      const recoveredDispatch = buildPrefixedExactInputRecoveryDispatch({ ...wrapArgs, dispatch })
       const recoverySimulation = await simulateDispatch({
         client: params.client,
         poolAddress: params.poolAddress,
@@ -477,6 +712,8 @@ export async function quoteTokenShortfallRecovery(
       if (recoverySimulation.success && recoverySimulation.tokenFlow !== undefined) {
         const missingReserve = reserveShortfall(recoverySimulation.tokenFlow)
         if (missingReserve > 0n) {
+          baseOutput += missingReserve
+          previousSizing = undefined
           requiredOutput += missingReserve
           creditInput = ceilDiv(creditInput * requiredOutput, estimatedAmountOut) + 1n
           continue
@@ -486,6 +723,22 @@ export async function quoteTokenShortfallRecovery(
           recoverySimulation.tokenFlow,
         )
         if (unavailableWithdrawal) return unavailableWithdrawal
+        const refunded = fundsPoolLiquidity
+          ? await refundPoolFronting(recoveredDispatch, {
+              ...recoverySimulation,
+              tokenFlow: recoverySimulation.tokenFlow,
+            })
+          : undefined
+        // Keep the refund only if the upfront withdrawal still verifies after it.
+        const settled =
+          refunded &&
+          reserveShortfall(refunded.simulation.tokenFlow) === 0n &&
+          (await verifyWithdrawal(refunded.dispatch, refunded.simulation.tokenFlow)) === undefined
+            ? refunded
+            : undefined
+        const finalDispatch = settled?.dispatch ?? recoveredDispatch
+        const finalFlow = settled?.simulation.tokenFlow ?? recoverySimulation.tokenFlow
+        const leftover = tokenOutIndex === 0n ? finalFlow.delta0 : finalFlow.delta1
         return {
           available: true,
           quote: {
@@ -493,11 +746,14 @@ export async function quoteTokenShortfallRecovery(
             requiredWithdrawal: withdrawal,
             tokenOut,
             direction: 'exact-in',
+            refundAmount: settled?.refundAmount,
+            unrefundedAmount:
+              fundsPoolLiquidity && settled === undefined && leftover > 0n ? leftover : undefined,
             amountOut: requiredOutput,
             estimatedAmountOut,
             estimatedAmountIn,
             maximumAmountIn: getEarnRecoveryInputBudget({
-              dispatch: params.dispatch,
+              dispatch,
               existingPositionIds: params.existingPositionIds,
               tokenOutIndex,
               currentTick: pool.currentTick,
@@ -510,22 +766,16 @@ export async function quoteTokenShortfallRecovery(
               slippageBps: params.slippageBps,
             }),
             slippageBps: params.slippageBps,
-            netTokenInChange:
-              tokenInIndex === 0n
-                ? recoverySimulation.tokenFlow.delta0
-                : recoverySimulation.tokenFlow.delta1,
-            netTokenOutChange:
-              tokenOutIndex === 0n
-                ? recoverySimulation.tokenFlow.delta0
-                : recoverySimulation.tokenFlow.delta1,
+            netTokenInChange: tokenInIndex === 0n ? finalFlow.delta0 : finalFlow.delta1,
+            netTokenOutChange: tokenOutIndex === 0n ? finalFlow.delta0 : finalFlow.delta1,
             creditTokenId: credit.tokenId,
-            dispatch: recoveredDispatch,
-            simulation: {
+            dispatch: finalDispatch,
+            simulation: settled?.simulation ?? {
               ...recoverySimulation,
               tokenFlow: recoverySimulation.tokenFlow,
             },
-            tokenFlow: recoverySimulation.tokenFlow,
-            _meta: recoverySimulation._meta,
+            tokenFlow: finalFlow,
+            _meta: settled?.simulation._meta ?? recoverySimulation._meta,
           },
         }
       }
@@ -538,7 +788,10 @@ export async function quoteTokenShortfallRecovery(
         }
       }
 
-      const remainingShortfall = getNotEnoughTokensError(recoverySimulation.error)
+      const remainingShortfall = getNotEnoughTokensError(
+        recoverySimulation.error,
+        params.poolAddress,
+      )
       if (
         remainingShortfall === null ||
         shortfallTokenIndex(remainingShortfall) !== tokenOutIndex
@@ -551,7 +804,10 @@ export async function quoteTokenShortfallRecovery(
         }
       }
       const residual = remainingShortfall.assetsRequested - remainingShortfall.assetBalance
-      requiredOutput += residual > 0n ? residual : requiredOutput
+      const added = residual > 0n ? residual : requiredOutput
+      baseOutput += added
+      previousSizing = undefined
+      requiredOutput += added
       creditInput = ceilDiv(creditInput * requiredOutput, estimatedAmountOut) + 1n
     }
 
@@ -562,6 +818,8 @@ export async function quoteTokenShortfallRecovery(
       error: new PanopticError('Could not size the prefixed recovery swap'),
     }
   }
+
+  if (fundsPoolLiquidity) return quotePrefixedExactInput(amountOut)
 
   // The credit is sized to notionally emit `amountOut`, but real Uniswap
   // execution costs fees + price impact so the actual `swapOutput` can fall a
@@ -583,7 +841,7 @@ export async function quoteTokenShortfallRecovery(
       creditOutSize,
     )
     const recoveredDispatch = buildTokenShortfallRecoveryDispatch({
-      dispatch: params.dispatch,
+      dispatch,
       creditTokenId: credit.tokenId,
       creditPositionSize: credit.adjustedSize,
       tickLimitLow,
@@ -615,7 +873,7 @@ export async function quoteTokenShortfallRecovery(
     if (!swapSimulation.success || swapSimulation.tokenFlow === undefined) {
       const bootstrapShortfall = swapSimulation.success
         ? null
-        : getNotEnoughTokensError(swapSimulation.error)
+        : getNotEnoughTokensError(swapSimulation.error, params.poolAddress)
       if (
         bootstrapShortfall !== null &&
         shortfallTokenIndex(bootstrapShortfall) === tokenOutIndex
@@ -708,7 +966,7 @@ export async function quoteTokenShortfallRecovery(
       }
     }
 
-    const remainingShortfall = getNotEnoughTokensError(recoverySimulation.error)
+    const remainingShortfall = getNotEnoughTokensError(recoverySimulation.error, params.poolAddress)
     if (remainingShortfall === null || shortfallTokenIndex(remainingShortfall) !== tokenOutIndex) {
       return {
         available: false,

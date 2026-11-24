@@ -392,7 +392,11 @@ function nearestRung(price: Fraction, rf: Fraction): Rung | null {
 function stepRung(rung: Rung, direction: 1n | -1n, rf: Fraction): Rung | null {
   const normalisedDir: 1n | -1n = rung.reciprocal ? (direction > 0n ? -1n : 1n) : direction
   const p = stepRungPrice(rung.price, normalisedDir, rf)
-  return p === null ? null : { price: p, reciprocal: rung.reciprocal }
+  if (p !== null) return { price: p, reciprocal: rung.reciprocal }
+  if (normalisedDir > 0n) return null
+  if (cmp(rung.price, LADDER_MIN) > 0) return { price: LADDER_MIN, reciprocal: rung.reciprocal }
+  const nextPrice = stepRungPrice(LADDER_MIN, 1n, rf)
+  return nextPrice === null ? null : { price: nextPrice, reciprocal: !rung.reciprocal }
 }
 
 // ============================================================================
@@ -566,4 +570,46 @@ export function ladderStrikeSequence(
     out.push(strike)
   }
   return out
+}
+
+/** Every canonical strike whose range strictly contains the current tick, in price order. */
+export function inRangeLadderStrikes(
+  params: { currentTick: bigint } & StrikeGeometry,
+): LadderStrike[] | null {
+  const center = resolveLadderStrike({ ...params, tick: params.currentTick })
+  if (center === null) return null
+  const span = params.width * params.tickSpacing
+  const down = span / 2n
+  const up = (span + 1n) / 2n
+  const strikes = new Map<bigint, LadderStrike>()
+  const add = (strike: LadderStrike) => {
+    const lower = strike.tick - down
+    const upper = strike.tick + up
+    if (
+      lower >= MIN_TICK &&
+      upper <= MAX_TICK &&
+      lower < params.currentTick &&
+      params.currentTick < upper
+    )
+      strikes.set(strike.tick, strike)
+  }
+  add(center)
+  for (const step of [-1n, 1n] as const) {
+    let previous = center
+    const ascendingTicks = (step === 1n) === (params.orient.asset === 0n)
+    for (;;) {
+      const next = resolveLadderStrike({ ...params, tick: previous.tick, step })
+      if (
+        next === null ||
+        (ascendingTicks
+          ? next.tick >= params.currentTick + down
+          : next.tick <= params.currentTick - up)
+      )
+        break
+      add(next)
+      previous = next
+    }
+  }
+  const sign = params.orient.asset === 0n ? 1n : -1n
+  return [...strikes.values()].sort((a, b) => Number((a.tick - b.tick) * sign))
 }

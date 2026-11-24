@@ -19,6 +19,23 @@ const earn = (assetIdx: 0n | 1n, strike = 0n) =>
   })
 
 describe('Earn collateral funding', () => {
+  it("backs an upfront call by the pool's own mint buffer when one is given", () => {
+    const positionSize = 400n * 10n ** 18n
+    const tokenId = createTokenIdBuilder(1n << 48n)
+      .addCall({ asset: 0n, optionRatio: 1n, isLong: false, strike: 200_000n, width: 20n })
+      .addCredit({ asset: 0n, tokenType: 1n, strike: 150_000n, optionRatio: 89n })
+      .build()
+    const funding = getEarnCollateralFunding({
+      positions: [{ tokenId, positionSize }],
+      assetIdx: 0n,
+      collateral0: 500n * 10n ** 18n,
+      collateral1: 0n,
+      walletBalance: 0n,
+      requestedAmount: 0n,
+      mintBuffer: { numerator: 11n, denominator: 10n },
+    })
+    expect(funding.coveredNotional).toBe(440n * 10n ** 18n)
+  })
   it.each([0n, 1n] as const)(
     'treats an upfront covered call as backed by deposited asset %s',
     (assetIdx) => {
@@ -43,6 +60,36 @@ describe('Earn collateral funding', () => {
         collateral1: assetIdx === 1n ? positionSize : 0n,
       })
       expect(allocation).toMatchObject({ assetIdx, allocatedAsset: positionSize })
+    },
+  )
+  it.each([0n, 1n] as const)(
+    'keeps an upfront call backed by its buffered size before funding another in asset %s',
+    (assetIdx) => {
+      const quoteIdx = assetIdx === 0n ? 1n : 0n
+      const positionSize = 400n * 10n ** 18n
+      const tokenId = createTokenIdBuilder(1n << 48n)
+        .addCall({ asset: assetIdx, optionRatio: 1n, isLong: false, strike: 200_000n, width: 20n })
+        .addCredit({ asset: assetIdx, tokenType: quoteIdx, strike: 150_000n, optionRatio: 89n })
+        .build()
+      const funding = (deposited: bigint) =>
+        getEarnCollateralFunding({
+          positions: [{ tokenId, positionSize }],
+          assetIdx,
+          collateral0: assetIdx === 0n ? deposited : 0n,
+          collateral1: assetIdx === 1n ? deposited : 0n,
+          walletBalance: 1_000n * 10n ** 18n,
+          requestedAmount: 100n * 10n ** 18n,
+        })
+      // 400 * 1.075 = 430 stays with the open call; only the rest funds the next one.
+      expect(funding(431n * 10n ** 18n)).toMatchObject({
+        coveredNotional: 430n * 10n ** 18n,
+        uncovered: 10n ** 18n,
+        depositRequired: 99n * 10n ** 18n,
+      })
+      expect(funding(429n * 10n ** 18n)).toMatchObject({
+        coverageDeficit: 10n ** 18n,
+        depositRequired: 101n * 10n ** 18n,
+      })
     },
   )
   it.each([0n, 1n] as const)(
