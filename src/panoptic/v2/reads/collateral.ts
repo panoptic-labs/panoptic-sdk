@@ -249,44 +249,56 @@ export interface GetCurrentRatesParams {
  *
  * ## Same-Block Guarantee
  * All dynamic data is fetched in ONE multicall at the target block.
- * Collateral tracker addresses are either provided or fetched separately (static prefetch).
+ * Collateral tracker addresses are either provided or read once per pool and cached.
  *
  * @param params - The parameters
  * @returns Current rates with block metadata
  */
-export async function getCurrentRates(params: GetCurrentRatesParams): Promise<CurrentRates> {
-  const { client, poolAddress, blockNumber, collateralAddresses } = params
+/**
+ * Collateral tracker addresses per client and pool. They are immutable, and rates are polled,
+ * so each poll would otherwise spend a round trip re-reading them.
+ */
+const collateralAddressCache = new WeakMap<object, Map<string, Promise<CollateralAddresses>>>()
 
-  const targetBlockNumber =
-    blockNumber ?? params._meta?.blockNumber ?? (await client.getBlockNumber())
-
-  // Get collateral tracker addresses (static prefetch if not provided)
-  let collateralToken0: Address
-  let collateralToken1: Address
-
-  if (collateralAddresses) {
-    collateralToken0 = collateralAddresses.collateralToken0
-    collateralToken1 = collateralAddresses.collateralToken1
-  } else {
-    // Static prefetch - addresses are immutable
-    const addressResults = await client.multicall({
+function getCachedCollateralAddresses(
+  client: GetCurrentRatesParams['client'],
+  poolAddress: Address,
+): Promise<CollateralAddresses> {
+  let pools = collateralAddressCache.get(client)
+  if (!pools) {
+    pools = new Map()
+    collateralAddressCache.set(client, pools)
+  }
+  const key = poolAddress.toLowerCase()
+  const cached = pools.get(key)
+  if (cached) return cached
+  const pending = client
+    .multicall({
       contracts: [
-        {
-          address: poolAddress,
-          abi: panopticPoolV2Abi,
-          functionName: 'collateralToken0',
-        },
-        {
-          address: poolAddress,
-          abi: panopticPoolV2Abi,
-          functionName: 'collateralToken1',
-        },
+        { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'collateralToken0' },
+        { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'collateralToken1' },
       ],
       allowFailure: false,
     })
-    collateralToken0 = addressResults[0]
-    collateralToken1 = addressResults[1]
-  }
+    .then(([collateralToken0, collateralToken1]) => ({ collateralToken0, collateralToken1 }))
+  pools.set(key, pending)
+  const owner = pools
+  // A failed read is dropped so the next poll retries it.
+  pending.catch(() => {
+    if (owner.get(key) === pending) owner.delete(key)
+  })
+  return pending
+}
+
+export async function getCurrentRates(params: GetCurrentRatesParams): Promise<CurrentRates> {
+  const { client, poolAddress, blockNumber, collateralAddresses } = params
+
+  // Collateral tracker addresses are immutable: use the caller's, else the per-pool cache
+  // (one read per pool per client), fetched alongside the block number.
+  const [targetBlockNumber, { collateralToken0, collateralToken1 }] = await Promise.all([
+    blockNumber ?? params._meta?.blockNumber ?? client.getBlockNumber(),
+    collateralAddresses ?? getCachedCollateralAddresses(client, poolAddress),
+  ])
 
   // SINGLE multicall for ALL dynamic data - ensures same-block consistency
   const [rateData, _meta] = await Promise.all([

@@ -12,7 +12,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { collateralTrackerV2Abi, panopticPoolV2Abi } from '../../../generated'
 import { getBlockMeta } from '../clients'
-import { buildEarnCoveredCallTokenId } from '../tokenId/coveredCall'
+import {
+  buildEarnCoveredCallTokenId,
+  buildUpfrontCoveredCallTokenId,
+  isUpfrontCoveredCallTokenId,
+} from '../tokenId/coveredCall'
 import { getAccountCollateral, getAccountSummaryBasic } from './account'
 import {
   type ClosedCallProceeds,
@@ -73,15 +77,21 @@ function setup(
     duplicate = false,
     activeBacking = false,
     partial = false,
+    upfront = false,
   } = {},
 ) {
-  const tokenId = buildEarnCoveredCallTokenId({
-    poolId: 1n,
-    assetIdx,
-    strike: assetIdx === 0n ? -200000n : 200000n,
-    width: 10n,
-    loanStrike: 0n,
-  })
+  const strike = assetIdx === 0n ? -200000n : 200000n
+  const tokenId = upfront
+    ? buildUpfrontCoveredCallTokenId({
+        poolId: 1n,
+        assetIdx,
+        strike,
+        width: 10n,
+        tickSpacing: 10n,
+        positionSize: assetIdx === 0n ? 10n ** 18n : 10n ** 6n,
+        currentTick: strike,
+      }).tokenId
+    : buildEarnCoveredCallTokenId({ poolId: 1n, assetIdx, strike, width: 10n, loanStrike: 0n })
   const baseUnit = assetIdx === 0n ? 10n ** 18n : 10n ** 6n
   const quoteUnit = assetIdx === 0n ? 10n ** 6n : 10n ** 18n
   const beforeBase = 10n * baseUnit
@@ -288,7 +298,7 @@ function setup(
       ...(closeDeposit ? [depositLog] : []),
     ],
   } as unknown as TransactionReceipt)
-  return { read, baseUnit, quoteUnit }
+  return { read, baseUnit, quoteUnit, tokenId }
 }
 beforeEach(() => vi.restoreAllMocks())
 describe('confirmed closed-call proceeds', () => {
@@ -349,6 +359,19 @@ describe('confirmed closed-call proceeds', () => {
         confirmedTransactions: [hash(20n)],
       }),
     ).rejects.toThrow('predates confirmed withdrawal')
+  })
+  it('attributes the close of an upfront covered call', async () => {
+    const { baseUnit, tokenId } = setup(0n, { upfront: true })
+    expect(isUpfrontCoveredCallTokenId(tokenId)).toBe(true)
+    const result = await getClosedCallProceeds({
+      client,
+      chainId: 1n,
+      poolAddress,
+      account: owner,
+      toBlock: 50n,
+    })
+    expect(result.proceeds.map((close) => close.tokenIds)).toEqual([[tokenId]])
+    expect(result.availableAssets0).toBe((9n * baseUnit) / 10n)
   })
   it('excludes unrelated share transfers received in the close transaction', async () => {
     const { baseUnit } = setup(0n, { closeGift: true })

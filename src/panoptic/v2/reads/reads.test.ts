@@ -920,6 +920,46 @@ describe('Collateral Read Functions', () => {
       expect(result.supplyRate1).toBe((6000n * SPY * 2000n) / 10000n)
       expect(result._meta.blockNumber).toBe(12345678n)
     })
+
+    it('reads the immutable collateral tracker addresses once per pool', async () => {
+      const client = createMockClient()
+      const rates = [
+        5000n,
+        [1000000n, 100000n, 900000n, 1000n],
+        6000n,
+        [2000000n, 200000n, 1800000n, 2000n],
+      ]
+      vi.mocked(client.multicall)
+        .mockResolvedValueOnce([COLLATERAL_TOKEN_0, COLLATERAL_TOKEN_1])
+        .mockResolvedValueOnce(rates)
+        .mockResolvedValueOnce(rates)
+
+      await getCurrentRates({ client, poolAddress: POOL_ADDRESS })
+      const second = await getCurrentRates({ client, poolAddress: POOL_ADDRESS })
+
+      expect(client.multicall).toHaveBeenCalledTimes(3)
+      expect(second.borrowRate0).toBe(5000n * 31_536_000n)
+    })
+
+    it('retries the collateral tracker addresses after a failed read', async () => {
+      const client = createMockClient()
+      const rates = [
+        5000n,
+        [1000000n, 100000n, 900000n, 1000n],
+        6000n,
+        [2000000n, 200000n, 1800000n, 2000n],
+      ]
+      vi.mocked(client.multicall)
+        .mockRejectedValueOnce(new Error('rpc down'))
+        .mockResolvedValueOnce([COLLATERAL_TOKEN_0, COLLATERAL_TOKEN_1])
+        .mockResolvedValueOnce(rates)
+
+      await expect(getCurrentRates({ client, poolAddress: POOL_ADDRESS })).rejects.toThrow(
+        'rpc down',
+      )
+      const result = await getCurrentRates({ client, poolAddress: POOL_ADDRESS })
+      expect(result.borrowRate1).toBe(6000n * 31_536_000n)
+    })
   })
 })
 

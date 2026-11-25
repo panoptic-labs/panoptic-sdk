@@ -9,7 +9,7 @@ import {
 
 import { collateralTrackerV2Abi, panopticPoolV2Abi } from '../../../generated'
 import { getBlockMeta } from '../clients'
-import { isEarnCoveredCallTokenId } from '../tokenId/coveredCall'
+import { isEarnCoveredCallTokenId, isUpfrontCoveredCallTokenId } from '../tokenId/coveredCall'
 import {
   allocateCoveredCallCollateral,
   getEarnCollateralFunding,
@@ -209,7 +209,11 @@ export async function getClosedCallProceeds({
       decodeTokenId(trade.tokenId).legs.some((leg) => leg.width > 0n),
     )
     const closed = finite.filter(
-      (trade) => trade.action === 'burn' && isEarnCoveredCallTokenId(trade.tokenId),
+      // Both Earn covered calls: the loan-backed call and the upfront call (paid up front by
+      // a long credit leg). Missing the upfront kind left its closes without proceeds.
+      (trade) =>
+        trade.action === 'burn' &&
+        (isEarnCoveredCallTokenId(trade.tokenId) || isUpfrontCoveredCallTokenId(trade.tokenId)),
     )
     let attributed = false
     if (closed.length > 0 && finite.length === closed.length) {

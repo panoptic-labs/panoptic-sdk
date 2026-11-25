@@ -67,6 +67,98 @@ describe('getBlockMeta', () => {
     })
   })
 
+  it('shares a block fetch among reads in flight together', async () => {
+    const getBlock = vi.fn().mockResolvedValue({
+      number: 10000000n,
+      hash: '0x1111111111111111111111111111111111111111111111111111111111111111' as const,
+      timestamp: 1600000000n,
+    })
+    const client = createMockClient({ getBlock })
+
+    const [a, b] = await Promise.all([
+      getBlockMeta({ client, blockNumber: 10000000n }),
+      getBlockMeta({ client, blockNumber: 10000000n }),
+    ])
+
+    expect(getBlock).toHaveBeenCalledTimes(1)
+    expect(a).toEqual(b)
+  })
+
+  it('resolves the latest block through getBlockNumber and shares it', async () => {
+    const block = {
+      number: 10000001n,
+      hash: '0x2222222222222222222222222222222222222222222222222222222222222222' as const,
+      timestamp: 1600000012n,
+    }
+    const getBlock = vi.fn().mockResolvedValue(block)
+    const client = createMockClient({
+      getBlock,
+      getBlockNumber: vi.fn().mockResolvedValue(10000001n),
+    })
+
+    await Promise.all([getBlockMeta({ client }), getBlockMeta({ client })])
+
+    expect(getBlock).toHaveBeenCalledTimes(1)
+    expect(getBlock).toHaveBeenCalledWith({ blockNumber: 10000001n, includeTransactions: false })
+  })
+
+  it('returns a reorganized hash for a recent block', async () => {
+    const at = (hash: `0x${string}`) => ({ number: 10000003n, hash, timestamp: 1600000036n })
+    const getBlock = vi
+      .fn()
+      .mockResolvedValueOnce(at(`0x${'a'.repeat(64)}`))
+      .mockResolvedValueOnce(at(`0x${'b'.repeat(64)}`))
+    const client = createMockClient({
+      getBlock,
+      getBlockNumber: vi.fn().mockResolvedValue(10000003n),
+    })
+
+    const before = await getBlockMeta({ client, blockNumber: 10000003n })
+    const after = await getBlockMeta({ client, blockNumber: 10000003n })
+
+    expect(before.blockHash).toBe(`0x${'a'.repeat(64)}`)
+    expect(after.blockHash).toBe(`0x${'b'.repeat(64)}`)
+  })
+
+  it('keeps a final block once fetched', async () => {
+    const getBlock = vi.fn().mockResolvedValue({
+      number: 10000000n,
+      hash: `0x${'c'.repeat(64)}`,
+      timestamp: 1600000000n,
+    })
+    // The newest block seen is 100 blocks ahead: 10000000 is final.
+    const client = createMockClient({
+      getBlock,
+      getBlockNumber: vi.fn().mockResolvedValue(10000100n),
+    })
+    await getBlockMeta({ client }).catch(() => undefined)
+    getBlock.mockClear()
+
+    await getBlockMeta({ client, blockNumber: 10000000n })
+    await getBlockMeta({ client, blockNumber: 10000000n })
+
+    expect(getBlock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed block fetch', async () => {
+    const block = {
+      number: 10000002n,
+      hash: '0x3333333333333333333333333333333333333333333333333333333333333333' as const,
+      timestamp: 1600000024n,
+    }
+    const getBlock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('rpc down'))
+      .mockResolvedValueOnce(block)
+    const client = createMockClient({ getBlock })
+
+    await expect(getBlockMeta({ client, blockNumber: 10000002n })).rejects.toThrow('rpc down')
+    await expect(getBlockMeta({ client, blockNumber: 10000002n })).resolves.toMatchObject({
+      blockNumber: 10000002n,
+    })
+    expect(getBlock).toHaveBeenCalledTimes(2)
+  })
+
   it('should return correct BlockMeta structure', async () => {
     const mockBlock = {
       number: 99999n,
