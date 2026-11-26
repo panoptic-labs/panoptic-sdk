@@ -970,13 +970,18 @@ export type {
   CreditWrapDirection,
   CreditWrapPlacement,
   DispatchIntent,
+  LockedCoveredCallAmendment,
+  LockedCoveredCallOpenPlan,
+  LockedCoveredCallQuoteCosts,
   ManagedSettleSimulation,
   OneTokenFlowQuote,
   OneTokenFlowQuoteParams,
   OneTokenFlowResult,
   OneTokenFlowUnavailableReason,
+  PendingCollateralDeposit,
   PlanAssetOnlyCoveredCallOpenParams,
   PlanCoveredCallCloseParams,
+  PlanLockedCoveredCallOpenParams,
   SettlePremiumBatchResult,
   SettlePremiumBatchTargetResult,
   SettleSequenceSimulation,
@@ -1026,6 +1031,7 @@ export {
   getTokenShortfallAmount,
   planAssetOnlyCoveredCallOpen,
   planCoveredCallClose,
+  planLockedCoveredCallOpen,
   PoolLiquidityShortfallError,
   quoteOneTokenFlow,
   quoteSwapFundedMint,
@@ -1435,7 +1441,9 @@ export { getEarnCoveredCallCloseSummary } from './tokenId/coveredCallCloseSummar
 export { projectCoveredCallFees } from './tokenId/coveredCallFeeProjection'
 export { getCoveredCallPerformance } from './tokenId/coveredCallPerformance'
 export {
+  type SellCollateralCurve,
   allocateCoveredCallCollateral,
+  estimateCoveredCallLocks,
   getEarnCollateralFunding,
 } from './tokenId/coveredCallPortfolio'
 export {

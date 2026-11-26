@@ -28,6 +28,17 @@ export {
   assertDispatchWithdrawal,
   WithdrawalShortfallError,
 } from './dispatchWithdrawal'
+export {
+  type LockedCoveredCallAmendment,
+  type LockedCoveredCallOpenDraft,
+  type LockedCoveredCallOpenPlan,
+  type LockedCoveredCallOpenRequest,
+  type LockedCoveredCallQuoteCosts,
+  type PendingCollateralDeposit,
+  type PlanLockedCoveredCallOpenParams,
+  draftLockedCoveredCallOpen,
+  planLockedCoveredCallOpen,
+} from './lockedCoveredCallOpenPlan'
 export { getPremiumDustTolerance } from './premiumDust'
 export {
   type SimulateBatchDispatchParams,

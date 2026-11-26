@@ -26,6 +26,7 @@ import { getPoolLiquidities } from '../reads/liquidity'
 import { getPool, getRiskParameters } from '../reads/pool'
 import { buildUpfrontCoveredCallTokenId, getMaxCoveredCallSize } from '../tokenId/coveredCall'
 import type { BlockMeta, MintBufferRatio, TokenFlow } from '../types'
+import { MAX_TICK } from '../utils/constants'
 import { convertToTokenIndex } from '../utils/priceConvert'
 import { buildUniqueCredit } from '../writes/loanUtils'
 import { type DispatchIntent, buildCreditWrappedDispatch } from './creditWrap'
@@ -142,10 +143,11 @@ export interface CoveredCallOpenDraft {
 }
 
 /** Uniswap's tick for a price: the greatest tick whose price does not exceed it. */
-function floorTick(sqrtPriceX96: bigint): bigint {
+export function floorTick(sqrtPriceX96: bigint): bigint {
   let tick = sqrtPriceX96ToTick(sqrtPriceX96)
   while (tickToSqrtPriceX96(tick) > sqrtPriceX96) tick--
-  while (tickToSqrtPriceX96(tick + 1n) <= sqrtPriceX96) tick++
+  // The highest tick has no next one to compare with.
+  while (tick < MAX_TICK && tickToSqrtPriceX96(tick + 1n) <= sqrtPriceX96) tick++
   return tick
 }
 
@@ -369,6 +371,64 @@ export function draftCoveredCallOpen(
   }
 }
 
+/** The market a covered call opening is planned against, read at one block. */
+export async function readCoveredCallOpenMarket(params: {
+  client: PublicClient
+  poolAddress: Address
+  chainId: bigint
+  queryAddress: Address
+  assetIdx: 0n | 1n
+  slippageBps: bigint
+  builderCode?: bigint
+  blockNumber?: bigint
+}) {
+  const { client, poolAddress, chainId, queryAddress } = params
+  const blockNumber = params.blockNumber ?? (await client.getBlockNumber())
+  const [pool, risk] = await Promise.all([
+    getPool({ client, poolAddress, chainId, blockNumber }),
+    getRiskParameters({ client, poolAddress, builderCode: params.builderCode, blockNumber }),
+  ])
+  const { isV4, fee } = pool.metadata
+  const [liquidities, sqrtPriceX96] = await Promise.all([
+    getPoolLiquidities({
+      client,
+      poolAddress,
+      queryAddress,
+      startTick: pool.currentTick,
+      // The tick limits stop any swap within `slippageBps` ticks of the current one.
+      nTicks: params.slippageBps / pool.tickSpacing + 2n,
+      blockNumber,
+    }),
+    isV4
+      ? pool.sqrtPriceX96
+      : client
+          .readContract({
+            address: getAddress(pool.metadata.underlyingPoolId),
+            abi: UniswapV3PoolAbi,
+            functionName: 'slot0',
+            blockNumber,
+          })
+          .then(([price]) => price),
+  ])
+  const quoteTracker = params.assetIdx === 0n ? pool.collateralTracker1 : pool.collateralTracker0
+  const assetTracker = params.assetIdx === 0n ? pool.collateralTracker0 : pool.collateralTracker1
+  // Each tracker starts with one virtual asset it can never pay out.
+  const idleQuote = quoteTracker.totalAssets - quoteTracker.insideAMM - 1n
+  const market: CoveredCallOpenMarket = {
+    poolId: pool.poolId,
+    tickSpacing: pool.tickSpacing,
+    currentTick: pool.currentTick,
+    sqrtPriceX96,
+    isV4,
+    feePips: fee,
+    idleQuote: idleQuote > 0n ? idleQuote : 0n,
+    profile: { ticks: liquidities.ticks, liquidity: liquidities.liquidityNets },
+    mintBuffer: risk.mintBuffer,
+    commissionBps: risk.commissionRate,
+  }
+  return { market, assetTracker, quoteTracker, blockNumber }
+}
+
 export interface PlanAssetOnlyCoveredCallOpenParams extends CoveredCallOpenRequest {
   client: PublicClient
   poolAddress: Address
@@ -412,50 +472,11 @@ export async function planAssetOnlyCoveredCallOpen(
     params.queryAddress ?? getChainDeployment(Number(chainId))?.panoptic.v2.panopticQuery
   if (queryAddress === undefined)
     throw new PanopticValidationError(`No PanopticQuery deployment for chain ${chainId}`)
-  const blockNumber = params.blockNumber ?? (await client.getBlockNumber())
-  const [pool, risk] = await Promise.all([
-    getPool({ client, poolAddress, chainId, blockNumber }),
-    getRiskParameters({ client, poolAddress, builderCode: params.builderCode, blockNumber }),
-  ])
-  const { isV4, fee } = pool.metadata
-  const [liquidities, sqrtPriceX96] = await Promise.all([
-    getPoolLiquidities({
-      client,
-      poolAddress,
-      queryAddress,
-      startTick: pool.currentTick,
-      // The tick limits stop any swap within `slippageBps` ticks of the current one.
-      nTicks: params.slippageBps / pool.tickSpacing + 2n,
-      blockNumber,
-    }),
-    isV4
-      ? pool.sqrtPriceX96
-      : client
-          .readContract({
-            address: getAddress(pool.metadata.underlyingPoolId),
-            abi: UniswapV3PoolAbi,
-            functionName: 'slot0',
-            blockNumber,
-          })
-          .then(([price]) => price),
-  ])
-  const quoteTracker = params.assetIdx === 0n ? pool.collateralTracker1 : pool.collateralTracker0
-  // Each tracker starts with one virtual asset it can never pay out.
-  const idleQuote = quoteTracker.totalAssets - quoteTracker.insideAMM - 1n
-  const market: CoveredCallOpenMarket = {
-    poolId: pool.poolId,
-    tickSpacing: pool.tickSpacing,
-    currentTick: pool.currentTick,
-    sqrtPriceX96,
-    isV4,
-    feePips: fee,
-    idleQuote: idleQuote > 0n ? idleQuote : 0n,
-    profile: { ticks: liquidities.ticks, liquidity: liquidities.liquidityNets },
-    mintBuffer: risk.mintBuffer,
-    commissionBps: risk.commissionRate,
-  }
+  const { market, assetTracker, quoteTracker, blockNumber } = await readCoveredCallOpenMarket({
+    ...params,
+    queryAddress,
+  })
 
-  const assetTracker = params.assetIdx === 0n ? pool.collateralTracker0 : pool.collateralTracker1
   const pending = params.pendingDeposit
   const precedingCalls =
     pending === undefined || pending.assets <= 0n

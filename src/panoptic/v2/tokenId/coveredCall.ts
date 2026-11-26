@@ -157,6 +157,7 @@ export function buildUpfrontCoveredCallTokenId({
   positionSize,
   currentTick,
   heldTokenIds = [],
+  maxCreditNotional,
 }: {
   poolId: bigint
   assetIdx: 0n | 1n
@@ -167,6 +168,11 @@ export function buildUpfrontCoveredCallTokenId({
   currentTick: bigint
   /** Positions the account already holds; the call gets an id that is none of them. */
   heldTokenIds?: readonly bigint[]
+  /**
+   * The most quote the credit may lock. Given, the credit is the largest the encoding allows
+   * that does not exceed it, in place of the surplus valued at `currentTick`.
+   */
+  maxCreditNotional?: bigint
 }) {
   const quoteIdx = assetIdx === 0n ? 1n : 0n
   const call = {
@@ -179,7 +185,8 @@ export function buildUpfrontCoveredCallTokenId({
   }
   const assetSurplus = -getLegTokenInventory(call, currentTick, positionSize, tickSpacing, assetIdx)
   const quoteOwed = getLegTokenInventory(call, currentTick, positionSize, tickSpacing, quoteIdx)
-  const targetNotional = getCoveredCallAdvance(assetSurplus, currentTick, assetIdx) - quoteOwed
+  const targetNotional =
+    maxCreditNotional ?? getCoveredCallAdvance(assetSurplus, currentTick, assetIdx) - quoteOwed
   const creditSize = positionSize * COVERED_CALL_CREDIT_RATIO
   const targetStrike = computeLoanStrikeForNotional({
     positionSize: creditSize,
@@ -202,26 +209,31 @@ export function buildUpfrontCoveredCallTokenId({
       .build()
   // A second call at the same strike and price would reuse the first one's id. Each tick
   // the credit moves changes its notional by a basis point, so take the nearest free one.
+  const notionalAt = (creditStrike: bigint) =>
+    getCoveredCallCreditNotional({ positionSize, creditStrike, assetIdx, tickSpacing })
   let creditStrike = targetStrike
   let tokenId = encode(creditStrike)
-  for (
-    let offset = 1n;
-    heldTokenIds.includes(tokenId);
-    offset = offset > 0n ? -offset : 1n - offset
-  ) {
-    creditStrike = targetStrike - offset
-    tokenId = encode(creditStrike)
+  if (maxCreditNotional === undefined) {
+    for (
+      let offset = 1n;
+      heldTokenIds.includes(tokenId);
+      offset = offset > 0n ? -offset : 1n - offset
+    ) {
+      creditStrike = targetStrike - offset
+      tokenId = encode(creditStrike)
+    }
+  } else {
+    // A capped credit only moves toward a smaller notional: the contract rounds the amount
+    // it locks up, and a held id is passed over the same way.
+    const smaller = assetIdx === 0n ? -1n : 1n
+    while (notionalAt(creditStrike) > maxCreditNotional || heldTokenIds.includes(tokenId)) {
+      creditStrike += smaller
+      if (creditStrike < -887272n || creditStrike > 887272n)
+        throw new RangeError('No credit fits under the cap')
+      tokenId = encode(creditStrike)
+    }
   }
-  return {
-    tokenId,
-    creditStrike,
-    upfrontQuote: getCoveredCallCreditNotional({
-      positionSize,
-      creditStrike,
-      assetIdx,
-      tickSpacing,
-    }),
-  }
+  return { tokenId, creditStrike, upfrontQuote: notionalAt(creditStrike) }
 }
 
 export function isUpfrontCoveredCallTokenId(tokenId: bigint): boolean {

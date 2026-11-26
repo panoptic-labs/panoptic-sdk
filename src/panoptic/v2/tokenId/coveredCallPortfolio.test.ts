@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import { createTokenIdBuilder } from './builder'
 import { buildEarnCoveredCallTokenId, getCoveredCallOutcome } from './coveredCall'
-import { allocateCoveredCallCollateral, getEarnCollateralFunding } from './coveredCallPortfolio'
+import {
+  allocateCoveredCallCollateral,
+  estimateCoveredCallLocks,
+  getEarnCollateralFunding,
+} from './coveredCallPortfolio'
 
 const call = (asset: bigint, ratio = 1n, strike = 0n) =>
   createTokenIdBuilder(10n << 48n)
@@ -35,6 +39,29 @@ describe('Earn collateral funding', () => {
       mintBuffer: { numerator: 11n, denominator: 10n },
     })
     expect(funding.coveredNotional).toBe(440n * 10n ** 18n)
+  })
+  it('backs an upfront call by the amount it was opened to lock, where known', () => {
+    const positionSize = 400n * 10n ** 18n
+    const tokenId = createTokenIdBuilder(1n << 48n)
+      .addCall({ asset: 0n, optionRatio: 1n, isLong: false, strike: 200_000n, width: 20n })
+      .addCredit({ asset: 0n, tokenType: 1n, strike: 150_000n, optionRatio: 89n })
+      .build()
+    const fund = (locked?: bigint) =>
+      getEarnCollateralFunding({
+        positions: [{ tokenId, positionSize }],
+        assetIdx: 0n,
+        collateral0: positionSize,
+        collateral1: 0n,
+        walletBalance: 0n,
+        requestedAmount: 0n,
+        lockedAmounts: locked === undefined ? undefined : new Map([[tokenId, locked]]),
+      })
+    // A call written on the whole of its lock needs no buffer on top.
+    expect(fund(positionSize)).toMatchObject({ coveredNotional: positionSize, coverageDeficit: 0n })
+    expect(fund(410n * 10n ** 18n).coverageDeficit).toBe(10n * 10n ** 18n)
+    // A lock recorded below the call's size cannot be right: fall back to the buffer.
+    expect(fund(positionSize - 1n).coveredNotional).toBe(430n * 10n ** 18n)
+    expect(fund().coveredNotional).toBe(430n * 10n ** 18n)
   })
   it.each([0n, 1n] as const)(
     'treats an upfront covered call as backed by deposited asset %s',
@@ -387,3 +414,75 @@ it.each([0n, 1n] as const)(
     expect(covered[0]).toMatchObject({ uncoveredAsset: 0n, additionalAssetRequired: 0n })
   },
 )
+
+describe('Covered call locks from chain data', () => {
+  // The deployed RiskEngine: 20% up to 66.67% utilization, 100% from 90%.
+  const curve = {
+    minimumRatio: 2_000_000n,
+    targetUtilization: 6_666_667n,
+    saturatedUtilization: 9_000_000n,
+    scale: 10_000_000n,
+  }
+  const size = 100n * 10n ** 18n
+  const upfront = (asset: 0n | 1n) =>
+    createTokenIdBuilder(1n << 48n)
+      .addCall({ asset, optionRatio: 1n, isLong: false, strike: 200_000n, width: 20n })
+      .addCredit({ asset, tokenType: asset === 0n ? 1n : 0n, strike: 150_000n, optionRatio: 89n })
+      .build()
+  const lock = (utilization: bigint, asset: 0n | 1n = 0n) =>
+    estimateCoveredCallLocks({
+      positions: [
+        {
+          tokenId: upfront(asset),
+          positionSize: size,
+          poolUtilization0AtMint: asset === 0n ? utilization : 0n,
+          poolUtilization1AtMint: asset === 1n ? utilization : 0n,
+        },
+      ],
+      curve,
+    }).get(upfront(asset))
+
+  it.each([0n, 5_000n, 8_700n])('is the whole call at %s bps utilization', (utilization) => {
+    expect(lock(utilization)).toBe(size)
+  })
+  it('is the buffered requirement once that exceeds the call', () => {
+    // 89.5% utilization: ratio 20% + 80% * (89.5 - 66.67) / (90 - 66.67), buffered by 1.075.
+    const locked = lock(8_950n) ?? 0n
+    expect(locked).toBeGreaterThan(size)
+    expect(locked).toBeLessThan((size * 1075n) / 1000n)
+    expect(Number(locked) / Number(size)).toBeCloseTo(1.0566, 3)
+  })
+  it.each([9_000n, 10_000n])('is the call times the mint buffer at %s bps', (utilization) => {
+    expect(lock(utilization, 1n)).toBe((size * 1075n) / 1000n)
+  })
+  it('reads the utilization of the token the call is written on', () => {
+    expect(lock(9_500n, 1n)).toBe((size * 1075n) / 1000n)
+    expect(
+      estimateCoveredCallLocks({
+        positions: [
+          {
+            tokenId: upfront(1n),
+            positionSize: size,
+            poolUtilization0AtMint: 9_500n,
+            poolUtilization1AtMint: 0n,
+          },
+        ],
+        curve,
+      }).get(upfront(1n)),
+    ).toBe(size)
+  })
+  it('leaves out positions that are not upfront covered calls', () => {
+    const locks = estimateCoveredCallLocks({
+      positions: [
+        {
+          tokenId: call(0n),
+          positionSize: size,
+          poolUtilization0AtMint: 0n,
+          poolUtilization1AtMint: 0n,
+        },
+      ],
+      curve,
+    })
+    expect(locks.size).toBe(0)
+  })
+})
