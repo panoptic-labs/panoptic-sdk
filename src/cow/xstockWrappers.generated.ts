@@ -1,5 +1,5 @@
 /**
- * Generated registry of Backed xStock ERC4626 wrappers on Ethereum mainnet.
+ * Generated registry of Backed xStock ERC4626 wrappers on Ethereum mainnet and Ink.
  *
  * DO NOT EDIT BY HAND. Regenerate with `pnpm --filter panoptic-v2-sdk gen:xstock-wrappers`
  * (scripts/gen-xstock-wrappers.ts), which scans the WrappedBackedTokenFactory
@@ -11,6 +11,7 @@
 import type { XstockWrapperRegistry } from './xstockWrappers'
 
 export const XSTOCK_WRAPPERS: XstockWrapperRegistry = {
+  // Ethereum mainnet
   1: [
     {
       wrapper: '0x5AA7649fdbDa47De64A07aC81D64B682AF9C0724',
@@ -878,6 +879,100 @@ export const XSTOCK_WRAPPERS: XstockWrapperRegistry = {
       underlying: '0xEEdb0273c5Af792745180e9fF568cD01550fFA13',
       symbol: 'wXOMx',
       name: 'Wrapped Exxon Mobil xStock',
+      decimals: 18,
+    },
+  ],
+  // Ink
+  57073: [
+    {
+      wrapper: '0x943BF64D566c32A2Bcd41AC92FB63C111cC9De8f',
+      underlying: '0x9d275685dC284C8eB1C79f6ABA7a63Dc75ec890a',
+      symbol: 'wAAPLx',
+      name: 'Wrapped Apple xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0x910cabdE3EBa7Fc1Ce64fD14bD680b9f60fA0F90',
+      underlying: '0x3557Ba345B01EFa20A1bdDC61F573BFD87195081',
+      symbol: 'wAMZNx',
+      name: 'Wrapped Amazon.com xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xB0a8e41cc40dF006d86fb4bEf7d3e52073584875',
+      underlying: '0x1F46bE88ceEA6E34668C3661D2D671Df01C7f744',
+      symbol: 'wFLWSx',
+      name: 'Wrapped 1-800-Flowers.com xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xf8c5308F80E459bb53d9EbE689854d9cBb2Caa6f',
+      underlying: '0xe92f673Ca36C5E2Efd2DE7628f815f84807e803F',
+      symbol: 'wGOOGLx',
+      name: 'Wrapped Alphabet xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xc6639026a3a862cd4fcbae3f67cB2D25A2959d37',
+      underlying: '0x80A77a372c1e12AcCdA84299492f404902E2DA67',
+      symbol: 'wMCDx',
+      name: "Wrapped McDonald's xStock",
+      decimals: 18,
+    },
+    {
+      wrapper: '0x30987adF0B11dc698438a99BA04ec3a1AB2c7EaB',
+      underlying: '0xAE2f842EF90C0d5213259Ab82639D5BBF649b08E',
+      symbol: 'wMSTRx',
+      name: 'Wrapped MicroStrategy xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0x7d87fD6A379714194a797c0bBB8B40c30D250856',
+      underlying: '0xA6a65AC27E76cD53cB790473E4345c46e5eBf961',
+      symbol: 'wNFLXx',
+      name: 'Wrapped Netflix xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xa8ddb5Cd96b5222AFe198316E9A57CAA642850D5',
+      underlying: '0xc845b2894dBddd03858fd2D643B4eF725fE0849d',
+      symbol: 'wNVDAx',
+      name: 'Wrapped NVIDIA xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0x4A2df09536F62341C9f946427D16414C04e21342',
+      underlying: '0x6d482CeC5f9dd1f05CCee9Fd3ff79B246170F8e2',
+      symbol: 'wPLTRx',
+      name: 'Wrapped Palantir xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0x4C1AE29c159838fC1b224636E28E086EB69101f7',
+      underlying: '0xa753A7395cAe905Cd615Da0B82A53E0560f250af',
+      symbol: 'wQQQx',
+      name: 'Wrapped Nasdaq xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0x8e2eeD8b8B5E13Ea7BF38e50d7821d2C57309072',
+      underlying: '0x68fa48B1C2FE52b3D776E1953e0E782b5044Ce28',
+      symbol: 'wSPCXx',
+      name: 'Wrapped SpaceX xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xE7E553Cd128F0011777323A0b44a7b96EA1CB540',
+      underlying: '0x90A2a4c76b5D8c0bc892A69EA28Aa775a8f2dD48',
+      symbol: 'wSPYx',
+      name: 'Wrapped SP500 xStock',
+      decimals: 18,
+    },
+    {
+      wrapper: '0xc3FdBe3A68EE5dE461D30415a8165cf9Aefe1171',
+      underlying: '0x8aD3c73F833d3F9A523aB01476625F269aEB7Cf0',
+      symbol: 'wTSLAx',
+      name: 'Wrapped Tesla xStock',
       decimals: 18,
     },
   ],

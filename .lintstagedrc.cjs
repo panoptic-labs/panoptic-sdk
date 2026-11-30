@@ -16,7 +16,9 @@ module.exports = {
         !normalized.includes('/src/graphql/') &&
         !normalized.includes('/graphql/') &&
         !normalized.includes('/examples/liquidation-bot/') &&
-        !normalized.includes('/examples/oracle-poker/')
+        !normalized.includes('/examples/oracle-poker/') &&
+        // .eslintignore excludes /scripts; passing them warns and fails --max-warnings=0.
+        !normalized.includes('packages/sdk/scripts/')
       )
     })
 

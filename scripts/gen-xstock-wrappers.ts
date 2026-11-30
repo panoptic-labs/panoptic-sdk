@@ -9,7 +9,18 @@
  * we keep the canonical (most-liquid) wrapper — see the dedup below.
  *
  * Usage:
- *   MAINNET_RPC_URL=https://... pnpm --filter panoptic-v2-sdk gen:xstock-wrappers
+ *   MAINNET_RPC_URL=https://... pnpm --filter panoptic-v2-sdk gen:xstock-wrappers [--chains 1,57073]
+ *
+ * `--chains` regenerates only the listed chain ids and keeps the other chains'
+ * existing entries.
+ *
+ * Ink has no log source that can scan the factories (its public RPC caps
+ * eth_getLogs at 1,000 blocks and Blockscout allows ~10 requests an hour), so
+ * there the candidates are the Ink candle indexer's tokens whose symbol ends in
+ * "x", kept only when their EIP-1967 proxy admin is a Backed factory's
+ * `proxyAdmin()` (the factory deploys each wrapper behind its own ProxyAdmin).
+ * That covers every wrapper traded in an Ink pool. `INK_RPC_URL` and
+ * `INK_CANDLE_INDEXER_URL` override the defaults.
  *
  * Idempotent. Logs counts and any wrapper whose `asset()` read failed (those are
  * skipped, never silently dropped).
@@ -19,21 +30,143 @@ import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { type Address, createPublicClient, erc20Abi, getAddress, http, parseAbiItem } from 'viem'
-import { mainnet } from 'viem/chains'
+import {
+  type Address,
+  type PublicClient,
+  createPublicClient,
+  erc20Abi,
+  getAddress,
+  http,
+  parseAbi,
+  parseAbiItem,
+} from 'viem'
+import { ink, mainnet } from 'viem/chains'
 
-/**
- * Backed WrappedBackedTokenFactory deployments on Ethereum mainnet. Backed has
- * shipped more than one factory over time; every one emits the same
- * `NewToken` event, so we scan all of them and merge the discovered wrappers.
- * `deployBlock` is the first block with code — start scanning each there.
- */
-const FACTORIES: { address: Address; deployBlock: bigint }[] = [
-  { address: '0x3dd6fbDecb1Dee5Ebeb883B12c6da4D20F45f148', deployBlock: 21810766n },
-  { address: '0x28b40fc9dDE267A91eD739961042cA34D5A1Db2A', deployBlock: 25043278n },
+import { XSTOCK_WRAPPERS } from '../src/cow/xstockWrappers.generated'
+
+type Factory = { address: Address; deployBlock: bigint }
+
+/** Backed WrappedBackedTokenFactory addresses (the same on every chain). */
+const FACTORY_V1: Address = '0x3dD6fbDeCb1dEe5ebeB883b12C6Da4d20F45f148'
+const FACTORY_V2: Address = '0x28b40fc9dDE267A91eD739961042cA34D5A1Db2A'
+
+/** How a chain's wrappers are discovered; see the module comment. */
+type Discovery =
+  | {
+      kind: 'logs'
+      /** Factories with the block to start scanning each (first block with code). */
+      factories: Factory[]
+      /** Largest eth_getLogs range the RPC accepts. */
+      logChunk: bigint
+    }
+  | { kind: 'proxy-admin'; candleIndexerUrl: () => string }
+
+const CHAINS: {
+  chainId: number
+  label: string
+  chain: typeof mainnet | typeof ink
+  rpcUrl: () => string
+  discovery: Discovery
+}[] = [
+  {
+    chainId: mainnet.id,
+    label: 'Ethereum mainnet',
+    chain: mainnet,
+    rpcUrl: () => {
+      const url = process.env.MAINNET_RPC_URL
+      if (!url) throw new Error('Set MAINNET_RPC_URL to a mainnet RPC endpoint.')
+      return url
+    },
+    // Backed has shipped more than one factory; every one emits the same
+    // `NewToken` event, so we scan all of them and merge the discovered wrappers.
+    discovery: {
+      kind: 'logs',
+      factories: [
+        { address: FACTORY_V1, deployBlock: 21810766n },
+        { address: FACTORY_V2, deployBlock: 25043278n },
+      ],
+      // publicnode and most providers cap eth_getLogs at 50k blocks.
+      logChunk: 50_000n,
+    },
+  },
+  {
+    chainId: ink.id,
+    label: 'Ink',
+    chain: ink,
+    rpcUrl: () => process.env.INK_RPC_URL ?? 'https://rpc-gel.inkonchain.com',
+    discovery: {
+      kind: 'proxy-admin',
+      candleIndexerUrl: () =>
+        process.env.INK_CANDLE_INDEXER_URL ?? 'https://ink-candle-indexer.up.railway.app',
+    },
+  },
 ]
-/** publicnode and most providers cap eth_getLogs at 50k blocks. */
-const LOG_CHUNK = 50_000n
+
+/** EIP-1967 admin slot. */
+const ADMIN_SLOT = '0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103'
+const factoryAbi = parseAbi(['function proxyAdmin() view returns (address)'])
+
+async function discoverFromLogs(
+  client: PublicClient,
+  discovery: Extract<Discovery, { kind: 'logs' }>,
+): Promise<Set<Address>> {
+  const head = await client.getBlockNumber()
+  const wrappers = new Set<Address>()
+  for (const factory of discovery.factories) {
+    console.log(
+      `Scanning ${factory.address} NewToken logs ${factory.deployBlock}..${head} (chunks of ${discovery.logChunk})`,
+    )
+    for (let from = factory.deployBlock; from <= head; from += discovery.logChunk) {
+      const to = from + discovery.logChunk - 1n > head ? head : from + discovery.logChunk - 1n
+      const logs = await withRetries(() =>
+        client.getLogs({
+          address: factory.address,
+          event: NEW_TOKEN_EVENT,
+          fromBlock: from,
+          toBlock: to,
+        }),
+      )
+      for (const log of logs) {
+        if (log.args.newToken) wrappers.add(getAddress(log.args.newToken))
+      }
+    }
+  }
+  return wrappers
+}
+
+async function discoverFromProxyAdmin(
+  client: PublicClient,
+  discovery: Extract<Discovery, { kind: 'proxy-admin' }>,
+): Promise<Set<Address>> {
+  const admins = new Set(
+    (
+      await Promise.all(
+        [FACTORY_V1, FACTORY_V2].map((address) =>
+          client.readContract({ address, abi: factoryAbi, functionName: 'proxyAdmin' }),
+        ),
+      )
+    ).map((admin) => admin.toLowerCase()),
+  )
+  const response = await fetch(`${discovery.candleIndexerUrl()}/graphql`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query: '{ tokens(where: { symbol_ends_with: "x" }, limit: 1000) { items { id } } }',
+    }),
+  })
+  const body = (await response.json()) as { data?: { tokens: { items: { id: string }[] } } }
+  const candidates = (body.data?.tokens.items ?? []).map((token) => getAddress(token.id))
+  console.log(`Checking ${candidates.length} candidate tokens against ${admins.size} ProxyAdmins`)
+  const wrappers = new Set<Address>()
+  for (const candidate of candidates) {
+    const slot = await withRetries(() =>
+      client.getStorageAt({ address: candidate, slot: ADMIN_SLOT }),
+    )
+    const admin = slot && `0x${slot.slice(-40)}`.toLowerCase()
+    if (admin && admins.has(admin)) wrappers.add(candidate)
+  }
+  return wrappers
+}
 
 const NEW_TOKEN_EVENT = parseAbiItem(
   'event NewToken(address indexed newToken, string name, string symbol)',
@@ -49,41 +182,38 @@ const erc4626AssetAbi = [
   },
 ] as const
 
-async function main() {
-  const rpcUrl = process.env.MAINNET_RPC_URL
-  if (!rpcUrl) throw new Error('Set MAINNET_RPC_URL to a mainnet RPC endpoint.')
-  const client = createPublicClient({ chain: mainnet, transport: http(rpcUrl) })
-
-  const head = await client.getBlockNumber()
-
-  const wrappers = new Set<Address>()
-  for (const factory of FACTORIES) {
-    console.log(
-      `Scanning ${factory.address} NewToken logs ${factory.deployBlock}..${head} (chunks of ${LOG_CHUNK})`,
-    )
-    for (let from = factory.deployBlock; from <= head; from += LOG_CHUNK) {
-      const to = from + LOG_CHUNK - 1n > head ? head : from + LOG_CHUNK - 1n
-      const logs = await client.getLogs({
-        address: factory.address,
-        event: NEW_TOKEN_EVENT,
-        fromBlock: from,
-        toBlock: to,
-      })
-      for (const log of logs) {
-        if (log.args.newToken) wrappers.add(getAddress(log.args.newToken))
-      }
+async function withRetries<T>(read: () => Promise<T>, attempts = 6): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt >= attempts) throw error
+      await new Promise((resolve) => setTimeout(resolve, 2000 * attempt))
     }
   }
-  console.log(`Found ${wrappers.size} wrappers across ${FACTORIES.length} factories.`)
+}
 
-  const entries: {
-    wrapper: Address
-    underlying: Address
-    symbol: string
-    name: string
-    decimals: number
-    supply: bigint
-  }[] = []
+type Entry = {
+  wrapper: Address
+  underlying: Address
+  symbol: string
+  name: string
+  decimals: number
+  supply: bigint
+}
+
+async function generateChain(config: (typeof CHAINS)[number]): Promise<Entry[]> {
+  const client = createPublicClient({
+    chain: config.chain,
+    transport: http(config.rpcUrl(), { batch: true }),
+  })
+  const wrappers =
+    config.discovery.kind === 'logs'
+      ? await discoverFromLogs(client as PublicClient, config.discovery)
+      : await discoverFromProxyAdmin(client as PublicClient, config.discovery)
+  console.log(`${config.label}: found ${wrappers.size} wrappers.`)
+
+  const entries: Entry[] = []
   const skipped: Address[] = []
 
   const MAX_READ_ATTEMPTS = 3
@@ -165,9 +295,12 @@ async function main() {
         skipped.map((s) => `  ${s}`).join('\n'),
     )
   }
-  console.log(`Writing ${deduped.length} entries.`)
+  console.log(`${config.label}: ${deduped.length} entries.`)
+  return deduped
+}
 
-  const body = deduped
+function renderEntries(entries: readonly Omit<Entry, 'supply'>[]): string {
+  return entries
     .map(
       (e) =>
         `    {\n` +
@@ -179,9 +312,25 @@ async function main() {
         `    },`,
     )
     .join('\n')
+}
+
+async function main() {
+  const flag = process.argv.indexOf('--chains')
+  const wanted =
+    flag === -1
+      ? new Set(CHAINS.map((c) => c.chainId))
+      : new Set((process.argv[flag + 1] ?? '').split(',').map(Number))
+  const sections: string[] = []
+  for (const config of CHAINS) {
+    const entries = wanted.has(config.chainId)
+      ? await generateChain(config)
+      : (XSTOCK_WRAPPERS[config.chainId] ?? [])
+    if (entries.length === 0) continue
+    sections.push(`  // ${config.label}\n  ${config.chainId}: [\n${renderEntries(entries)}\n  ],`)
+  }
 
   const file = `/**
- * Generated registry of Backed xStock ERC4626 wrappers on Ethereum mainnet.
+ * Generated registry of Backed xStock ERC4626 wrappers on Ethereum mainnet and Ink.
  *
  * DO NOT EDIT BY HAND. Regenerate with \`pnpm --filter panoptic-v2-sdk gen:xstock-wrappers\`
  * (scripts/gen-xstock-wrappers.ts), which scans the WrappedBackedTokenFactory
@@ -193,9 +342,7 @@ async function main() {
 import type { XstockWrapperRegistry } from './xstockWrappers'
 
 export const XSTOCK_WRAPPERS: XstockWrapperRegistry = {
-  1: [
-${body}
-  ],
+${sections.join('\n')}
 }
 `
 
