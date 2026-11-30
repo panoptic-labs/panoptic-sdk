@@ -128,6 +128,40 @@ describe('width-scaled increments', () => {
   })
 })
 
+describe('full-range legs', () => {
+  // A full-range Uniswap LP (tickSpacing 60) is one leg spanning the whole tick domain.
+  // Its rung increment exceeds the price itself, which used to hang prevRungBelow.
+  it('classifies every strike without hanging', () => {
+    const tickSpacing = 60n
+    const width = (887220n * 2n) / tickSpacing
+    for (const orient of [ETH_USDC, USDC_ETH, SAME_DEC_ASSET0]) {
+      for (const tick of [0n, 60n, -60n, 200_000n, -200_000n]) {
+        const geom = { width, tickSpacing, orient }
+        expect(['ladder', 'off-ladder', 'outside-ladder']).toContain(
+          classifyStrike({ tick, ...geom }).kind,
+        )
+      }
+    }
+  })
+})
+
+describe('rungs coarser than the price', () => {
+  // ≈7,885 ticks per rung: the increment at 6 is 10, so the rung below it sits in the finer band at 5.
+  const geom = { width: 12_616n, tickSpacing: 10n, orient: SAME_DEC_ASSET0 }
+
+  it('finds the rung below a price smaller than its own increment', () => {
+    const nearest = must(resolveLadderStrike({ tick: tickFor('6', SAME_DEC_ASSET0), ...geom }))
+    expect(nearest.nominalPrice).toBe('5')
+  })
+
+  it('steps down through the finer bands', () => {
+    const from = must(resolveLadderStrike({ tick: tickFor('10', SAME_DEC_ASSET0), ...geom }))
+    expect(from.nominalPrice).toBe('10')
+    const down = must(resolveLadderStrike({ tick: from.tick, step: -1n, ...geom }))
+    expect(down.nominalPrice).toBe('5')
+  })
+})
+
 describe('invalid geometry', () => {
   const tick = tickFor('1880', ETH_USDC)
   it.each([

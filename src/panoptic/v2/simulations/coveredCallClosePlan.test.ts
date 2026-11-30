@@ -441,13 +441,14 @@ describe('planCoveredCallClose', () => {
     expect(simulateDispatch).toHaveBeenCalledTimes(3)
   })
 
-  it('fails when the sweep is still short after one shrink', async () => {
+  it('reports a sweep still short after one shrink as a sweep the burn cannot carry', async () => {
     const short = failure(new NotEnoughTokensError(TRACKER, 10n ** 16n, 0n))
     vi.mocked(simulateDispatch)
       .mockResolvedValueOnce(result(burnAbove))
       .mockResolvedValueOnce(short)
       .mockResolvedValueOnce(short)
-    expect(await plan(600n)).toMatchObject({ available: false, reason: 'simulation-failed' })
+    // The burn alone verified: closing in both tokens, with no swap, still works.
+    expect(await plan(600n)).toMatchObject({ available: false, reason: 'sweep-failed' })
     expect(simulateDispatch).toHaveBeenCalledTimes(3)
   })
 

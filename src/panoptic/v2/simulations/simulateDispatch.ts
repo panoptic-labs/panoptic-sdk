@@ -62,6 +62,12 @@ export interface SimulateDispatchParams {
    * is simulated on the state they leave behind.
    */
   precedingCalls?: readonly PrecedingCall[]
+  /**
+   * Calls to other contracts simulated on the state the dispatch leaves behind, such as a
+   * PanopticQuery read of the account after the mint. Their raw results are returned in
+   * `followingCallResults`; a failed one is undefined and does not fail the simulation.
+   */
+  followingCalls?: readonly PrecedingCall[]
 }
 
 /**
@@ -165,6 +171,7 @@ export async function simulateDispatch(
           : callData,
       blockNumber: targetBlockNumber,
       precedingCalls: params.precedingCalls,
+      followingCalls: params.followingCalls,
       preCallData: preFullPositionsCallData
         ? [preFullPositionsCallData, ...(prePremiaCallData ? [prePremiaCallData] : [])]
         : undefined,
@@ -275,6 +282,9 @@ export async function simulateDispatch(
       data,
       gasEstimate: flowResult.gasEstimate,
       ...(flowResult.precedingGasUsed ? { precedingGasUsed: flowResult.precedingGasUsed } : {}),
+      ...(flowResult.followingCallResults
+        ? { followingCallResults: flowResult.followingCallResults }
+        : {}),
       tokenFlow,
       _meta,
     }

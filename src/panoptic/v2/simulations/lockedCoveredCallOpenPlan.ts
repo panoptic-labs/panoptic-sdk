@@ -7,21 +7,33 @@
  * credit takes the swap's cost; otherwise a swap ahead of the mint does, and the account
  * pays that cost in the quote token.
  *
+ * Two-sided funding (`funding: 'two-sided'`) runs no swap at all, for sizes the pool cannot swap:
+ * the account brings the range's quote and the part of the lock the mint does not hand back,
+ * so it holds the lock in the asset once the call is open, as with a swap.
+ *
  * @module v2/simulations/lockedCoveredCallOpenPlan
  */
 
-import { type Address, type PublicClient, encodeFunctionData, erc20Abi } from 'viem'
+import {
+  type Address,
+  type PublicClient,
+  decodeFunctionResult,
+  encodeFunctionData,
+  erc20Abi,
+} from 'viem'
 
 import { collateralTrackerV2Abi } from '../../../generated'
 import { getChainDeployment } from '../../../hypoVault/chainDeployments'
 import { findMinimumSwapInput, quoteExactInputSwap } from '../../../uniswap/exactInputSwap'
 import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
+import { panopticQueryAbi } from '../abis/panopticQuery'
 import type { PanopticError } from '../errors'
 import { PanopticValidationError } from '../errors'
 import { tickLimits, tickToSqrtPriceX96 } from '../formatters/tick'
 import { getLegLiquidityRange } from '../greeks/legLiquidity'
 import { buildUpfrontCoveredCallTokenId, getMaxCoveredCallSize } from '../tokenId/coveredCall'
 import type { BlockMeta, TokenFlow } from '../types'
+import { NO_LOWER_LIQUIDATION_TICK, NO_UPPER_LIQUIDATION_TICK } from '../utils/constants'
 import { convertToTokenIndex } from '../utils/priceConvert'
 import { buildUniqueCredit } from '../writes/loanUtils'
 import {
@@ -49,6 +61,14 @@ const SETTLEMENT_ROUNDING = 8n
  * evenly spaced from the buffered call up. The plan is the largest that opens, not a search.
  */
 const SIZE_STEPS = 4n
+/** Ticks the PanopticQuery's liquidation-price search resolves to (its `TICK_PRECISION`). */
+const LIQUIDATION_TICK_PRECISION = 1n
+
+/**
+ * How an opening funds the range's quote: the mint's own swap, a swap ahead of the mint, or
+ * (`two-sided`) the account's own quote, with no swap.
+ */
+export type LockedCoveredCallFunding = CoveredCallFunding | 'two-sided'
 
 /** The call a drafted dispatch opens, for a caller adding its own legs. */
 export interface LockedCoveredCallAmendment extends CoveredCallOpenAmendment {
@@ -89,6 +109,11 @@ export interface LockedCoveredCallQuoteCosts {
   commission: bigint
   /** Bought against a price rise before the mint; stays in the account as collateral. */
   cushion: bigint
+  /**
+   * Two-sided funding only: the range's quote and the upfront credit, paid from the account
+   * instead of bought with the asset. The credit comes back with the call at its close.
+   */
+  range: bigint
   /** What the caller's own legs spend. */
   reserved: bigint
   /** Quote tokens the account must hold before the dispatch: the sum of the above. */
@@ -104,8 +129,14 @@ export interface LockedCoveredCallOpenDraft {
   creditStrike: bigint
   upfrontQuote: bigint
   dispatch: DispatchIntent
-  funding: CoveredCallFunding
-  /** The asset sold to fund the call, ahead of the mint or inside it. */
+  funding: LockedCoveredCallFunding
+  /**
+   * Two-sided funding only: the asset the account must hold before the mint, so it holds the
+   * lock once the call is open: the lock, less what the mint hands back (the call's size less
+   * the range's share at a price lowered by the cushion), plus the asset commission.
+   */
+  assetRequired?: bigint
+  /** The asset sold to fund the call, ahead of the mint or inside it; zero for two-sided. */
   swap: { amountIn: bigint; amountOut: bigint; tickAfter: bigint }
   /** Quote tokens the opening takes from the account. */
   quote: LockedCoveredCallQuoteCosts
@@ -127,13 +158,13 @@ function divCeil(numerator: bigint, denominator: bigint): bigint {
  *
  * The call is funded by the mint's own swap where the pool can front the range's quote and
  * the credit can take the swap's cost, and by a swap ahead of the mint otherwise; `funding`
- * forces one of the two.
+ * forces one of the two, or two-sided funding with no swap.
  */
 export function draftLockedCoveredCallOpen(
   market: CoveredCallOpenMarket,
   request: LockedCoveredCallOpenRequest,
   positionSize: bigint,
-  funding?: CoveredCallFunding,
+  funding?: LockedCoveredCallFunding,
 ): LockedCoveredCallOpenDraft | CoveredCallOpenUnavailable {
   const { assetIdx, strike, width, slippageBps } = request
   const { tickSpacing, currentTick, poolId, commissionBps } = market
@@ -197,8 +228,14 @@ export function draftLockedCoveredCallOpen(
   const finish = (
     upfront: ReturnType<typeof buildUpfrontCoveredCallTokenId>,
     drafted: {
-      funding: CoveredCallFunding
+      funding: LockedCoveredCallFunding
       dispatch: DispatchIntent
+      assetRequired?: bigint
+      /**
+       * Costs paid in the asset, valued in the quote: spent by the opening, like the swap's
+       * cost, but neither paid from the quote nor taken from the credit.
+       */
+      paidInAsset?: bigint
       swap: LockedCoveredCallOpenDraft['swap']
       /** Quote the account pays, before the caller's own legs. */
       costs: Omit<LockedCoveredCallQuoteCosts, 'reserved' | 'required'>
@@ -211,7 +248,7 @@ export function draftLockedCoveredCallOpen(
       tickSpacing,
       currentTick,
       quoteValue,
-      spent: costs.swap + costs.commission + absorbed,
+      spent: costs.swap + costs.commission + absorbed + (drafted.paidInAsset ?? 0n),
       assetIdx,
       tokenId: upfront.tokenId,
       positionSize,
@@ -225,13 +262,14 @@ export function draftLockedCoveredCallOpen(
       creditStrike: upfront.creditStrike,
       upfrontQuote: upfront.upfrontQuote,
       funding: drafted.funding,
+      ...(drafted.assetRequired !== undefined && { assetRequired: drafted.assetRequired }),
       dispatch: request.amendDispatch?.(drafted.dispatch, amendment) ?? drafted.dispatch,
       swap: drafted.swap,
       absorbed,
       quote: {
         ...costs,
         reserved,
-        required: costs.swap + costs.commission + costs.cushion + reserved,
+        required: costs.swap + costs.commission + costs.cushion + costs.range + reserved,
       },
     }
   }
@@ -289,10 +327,65 @@ export function draftLockedCoveredCallOpen(
       dispatch: mintOf(upfront.tokenId, true),
       swap: { amountIn, amountOut: sold.amountOut, tickAfter },
       // The account pays the credit's commission; the mint's swap settles everything else.
-      costs: { swap: 0n, commission: creditCommission + SETTLEMENT_ROUNDING, cushion: 0n },
+      costs: {
+        swap: 0n,
+        commission: creditCommission + SETTLEMENT_ROUNDING,
+        cushion: 0n,
+        range: 0n,
+      },
       absorbed: swapCost + inQuote(callCommission),
     })
   }
+  // Two-sided: the mint runs without a swap. It takes the range's quote and the credit from
+  // the account and hands back the asset the range does not deploy, so the account brings only
+  // the range's asset share and holds the call's size once it opens. Nothing moves the price,
+  // so the size is bounded by the account's collateral and not by the pool's depth.
+  if (funding === 'two-sided') {
+    let upfront: ReturnType<typeof buildUpfrontCoveredCallTokenId>
+    try {
+      upfront = buildUpfrontCoveredCallTokenId({
+        poolId,
+        assetIdx,
+        strike,
+        width,
+        tickSpacing,
+        positionSize,
+        currentTick,
+        heldTokenIds: request.existingPositionIds,
+      })
+    } catch (error) {
+      if (error instanceof RangeError)
+        return { available: false, reason: 'too-small', detail: 'The call is too small to credit.' }
+      throw error
+    }
+    const shifted = (ticks: bigint) => (market.sqrtPriceX96 * tickToSqrtPriceX96(ticks)) >> 96n
+    const minted = rangeAt(market.sqrtPriceX96)
+    // A price rise before the mint deploys more quote; a fall deploys more asset.
+    const risen = rangeAt(shifted(sellsToken0 ? cushionTicks : -cushionTicks))
+    const fallen = rangeAt(shifted(sellsToken0 ? -cushionTicks : cushionTicks))
+    const cushion = risen.quote > minted.quote ? risen.quote - minted.quote : 0n
+    const creditCommission = divCeil(upfront.upfrontQuote * commissionBps, BPS)
+    // The mint hands back the asset the range does not deploy. The account brings the rest of
+    // the lock, so it holds the whole lock once the call opens, as the swap fundings leave it:
+    // a call smaller than the lock keeps the difference as collateral.
+    const handedBack = positionSize > fallen.asset ? positionSize - fallen.asset : 0n
+    return finish(upfront, {
+      funding: 'two-sided',
+      dispatch: mintOf(upfront.tokenId, false),
+      assetRequired: request.lockAmount - handedBack + callCommission + SETTLEMENT_ROUNDING,
+      // The call's commission comes out of the asset brought; the caller's fee counts it.
+      paidInAsset: inQuote(callCommission),
+      swap: { amountIn: 0n, amountOut: 0n, tickAfter: currentTick },
+      costs: {
+        swap: 0n,
+        commission: creditCommission,
+        cushion,
+        range: minted.quote + upfront.upfrontQuote + SETTLEMENT_ROUNDING,
+      },
+      absorbed: 0n,
+    })
+  }
+
   if (funding !== 'prefixed-swap') {
     const drafted = atMint()
     if (drafted !== undefined) return drafted
@@ -392,6 +485,7 @@ export function draftLockedCoveredCallOpen(
       swap: short - paidCushion - paidCommission,
       commission: paidCommission,
       cushion: paidCushion,
+      range: 0n,
     },
     absorbed: 0n,
   })
@@ -404,6 +498,21 @@ export interface PendingCollateralDeposit {
   isNative?: boolean
 }
 
+/** An account's liquidation prices as ticks; null where the price can move without limit. */
+export interface LiquidationTicks {
+  down: bigint | null
+  up: bigint | null
+}
+
+/** How far the account's liquidation prices must stay from the current tick after the mint. */
+export interface LiquidationGuard {
+  /**
+   * Each liquidation price must be at least this many ticks from the current tick after the
+   * mint. One already closer than this must not move any closer.
+   */
+  minDistanceTicks: bigint
+}
+
 export interface PlanLockedCoveredCallOpenParams extends LockedCoveredCallOpenRequest {
   client: PublicClient
   poolAddress: Address
@@ -413,20 +522,50 @@ export interface PlanLockedCoveredCallOpenParams extends LockedCoveredCallOpenRe
   quoteAvailable: bigint
   /** `lockAmount` and `quoteAvailable` already count these. */
   pendingDeposits?: { asset?: PendingCollateralDeposit; quote?: PendingCollateralDeposit }
+  /**
+   * Fund the call one way only; by default the mint's own swap, then a swap ahead of it. With
+   * `two-sided`, `lockAmount` is the call's size, `pendingDeposits.asset` is the most the
+   * account may deposit, and the plan deposits only the range's asset share (`assetToDeposit`).
+   */
+  funding?: LockedCoveredCallFunding
+  /**
+   * Two-sided funding: asset the account already holds free for this call, before any deposit
+   * (default `lockAmount` less `pendingDeposits.asset`). Below zero where the account owes asset
+   * elsewhere first (e.g. to back calls already open): the deposit then makes that up too.
+   */
+  assetHeld?: bigint
   /** Defaults to the chain's deployed PanopticQuery. */
   queryAddress?: Address
   blockNumber?: bigint
+  /**
+   * Offer only openings that keep the account's liquidation prices this far from the current
+   * tick, as read by PanopticQuery after the simulated mint. Without it, an opening is
+   * offered wherever the mint's solvency check passes, however close that brings them.
+   */
+  liquidationGuard?: LiquidationGuard
 }
 
 export type LockedCoveredCallOpenPlan =
   | (LockedCoveredCallOpenDraft & {
-      /** Whether the call is the whole lock, or the largest the pool's utilization allows. */
+      /**
+       * Whether the call is the whole lock, or the largest the account's collateral backs at
+       * the pool's utilization, with its other positions counted.
+       */
       sizing: 'whole' | 'reduced'
       expected: { assetLeft: bigint; quoteLeft: bigint; quoteSpent: bigint; tokenFlow: TokenFlow }
       simulations: number
       gasEstimate: bigint
       /** Gas the pending approvals and deposits use, in the order they are sent. */
       pendingDepositGas?: bigint[]
+      /** Two-sided funding: the asset to deposit before the mint, at most the pending deposit. */
+      assetToDeposit?: bigint
+      /** With a liquidation guard: the account's liquidation prices before and after the mint. */
+      liquidation?: {
+        currentTick: bigint
+        minDistanceTicks: bigint
+        before: LiquidationTicks
+        after: LiquidationTicks
+      }
       _meta: BlockMeta
     })
   | CoveredCallOpenUnavailable
@@ -440,6 +579,32 @@ export type LockedCoveredCallOpenPlan =
       quoteValue: bigint
       quote: LockedCoveredCallQuoteCosts
       absorbed: bigint
+    }
+  | {
+      available: false
+      /** Two-sided funding: the account and the allowed deposit hold less asset than the range takes. */
+      reason: 'asset-short'
+      detail: string
+      positionSize: bigint
+      /** Asset the account must hold before the mint, and what it holds with the deposit. */
+      assetRequired: bigint
+      assetAvailable: bigint
+    }
+  | {
+      available: false
+      /** Every call the lock backs brings a liquidation price closer than the guard allows. */
+      reason: 'liquidation-closer'
+      detail: string
+      /** The smallest call tried, which still breached the guard. */
+      positionSize: bigint
+      liquidation: {
+        currentTick: bigint
+        minDistanceTicks: bigint
+        /** Before the opening; undefined where the read failed (nothing was then tried). */
+        before?: LiquidationTicks
+        /** After the smallest call tried; undefined where the read failed. */
+        after?: LiquidationTicks
+      }
     }
 
 /**
@@ -466,9 +631,118 @@ export async function planLockedCoveredCallOpen(
     queryAddress,
   })
 
-  const attempt = async (funding?: CoveredCallFunding): Promise<LockedCoveredCallOpenPlan> => {
+  const guard = params.liquidationGuard
+  const liquidationRead = (positionIdList: readonly bigint[]) => ({
+    to: queryAddress,
+    data: encodeFunctionData({
+      abi: panopticQueryAbi,
+      functionName: 'getLiquidationPrices',
+      args: [poolAddress, account, [...positionIdList]],
+    }),
+  })
+  const decodeLiquidation = (data: `0x${string}`): LiquidationTicks => {
+    const [down, up] = decodeFunctionResult({
+      abi: panopticQueryAbi,
+      functionName: 'getLiquidationPrices',
+      data,
+    })
+    return {
+      down: BigInt(down) === NO_LOWER_LIQUIDATION_TICK ? null : BigInt(down),
+      up: BigInt(up) === NO_UPPER_LIQUIDATION_TICK ? null : BigInt(up),
+    }
+  }
+  // Where the account stands before this opening, at the block the plan is priced at; null
+  // where the read failed, which fails the guard closed (see `attempt`).
+  const liquidationBefore: LiquidationTicks | null | undefined = !guard
+    ? undefined
+    : params.existingPositionIds.length === 0
+      ? { down: null, up: null }
+      : await client
+          .call({ ...liquidationRead(params.existingPositionIds), account, blockNumber })
+          .then(({ data }) => (data === undefined ? null : decodeLiquidation(data)))
+          .catch(() => null)
+  /** The liquidation prices a verified opening leaves, where the guard read them. */
+  const liquidationAfter = (result: {
+    followingCallResults?: (`0x${string}` | undefined)[]
+  }): LiquidationTicks | undefined => {
+    const data = result.followingCallResults?.[0]
+    if (data === undefined) return undefined
+    try {
+      return decodeLiquidation(data)
+    } catch {
+      return undefined
+    }
+  }
+  /**
+   * The liquidation prices a verified opening leaves, where they break the guard; undefined
+   * where it keeps them far enough. A read that failed breaks it: the guard fails closed.
+   */
+  const liquidationBreach = (result: {
+    followingCallResults?: (`0x${string}` | undefined)[]
+    tokenFlow?: { tickAfter: bigint | null }
+  }): { after?: LiquidationTicks } | undefined => {
+    if (!guard || !liquidationBefore) return undefined
+    const after = liquidationAfter(result)
+    if (after === undefined) return { after: undefined }
+    // The before-distance is from the spot the plan read; the after-distance is from the spot
+    // the opening's own swap leaves, read in the same simulation as `after`.
+    const tickBefore = market.currentTick
+    const tickAfter = result.tokenFlow?.tickAfter ?? market.currentTick
+    const keeps = (before: bigint | null, now: bigint | null, below: boolean) => {
+      if (now === null) return true
+      const distance = below ? tickAfter - now : now - tickAfter
+      const had = before === null ? undefined : below ? tickBefore - before : before - tickBefore
+      const floor =
+        had === undefined || had >= guard.minDistanceTicks
+          ? guard.minDistanceTicks
+          : had - LIQUIDATION_TICK_PRECISION
+      return distance >= floor
+    }
+    return keeps(liquidationBefore.down, after.down, true) &&
+      keeps(liquidationBefore.up, after.up, false)
+      ? undefined
+      : { after }
+  }
+
+  const pendingAsset = params.pendingDeposits?.asset
+  const assetHeld = params.assetHeld ?? lockAmount - (pendingAsset?.assets ?? 0n)
+  /** The asset deposit a draft makes: two-sided drafts deposit only what their range takes. */
+  const assetDepositFor = (
+    draft: LockedCoveredCallOpenDraft,
+  ): PendingCollateralDeposit | undefined => {
+    if (pendingAsset === undefined || draft.assetRequired === undefined) return pendingAsset
+    const wanted = draft.assetRequired > assetHeld ? draft.assetRequired - assetHeld : 0n
+    return { ...pendingAsset, assets: wanted < pendingAsset.assets ? wanted : pendingAsset.assets }
+  }
+
+  const attempt = async (
+    funding?: LockedCoveredCallFunding,
+  ): Promise<LockedCoveredCallOpenPlan> => {
     const whole = draftLockedCoveredCallOpen(market, params, lockAmount, funding)
     if (!whole.available) return whole
+    const assetAvailable = assetHeld + (pendingAsset?.assets ?? 0n)
+    /** A two-sided draft the account and its deposit cannot bring the asset for. */
+    const assetShort = (draft: LockedCoveredCallOpenDraft) =>
+      draft.assetRequired !== undefined && assetAvailable < draft.assetRequired
+    if (whole.assetRequired !== undefined) {
+      if (assetShort(whole))
+        return {
+          available: false,
+          reason: 'asset-short',
+          detail: `The range takes ${whole.assetRequired} of the asset and the account holds ${assetAvailable}.`,
+          positionSize: whole.positionSize,
+          assetRequired: whole.assetRequired,
+          assetAvailable,
+        }
+    }
+    if (guard && liquidationBefore === null)
+      return {
+        available: false,
+        reason: 'liquidation-closer',
+        detail: 'The liquidation prices before the opening could not be read.',
+        positionSize: whole.positionSize,
+        liquidation: { currentTick: market.currentTick, minDistanceTicks: guard.minDistanceTicks },
+      }
     if (params.quoteAvailable < whole.quote.required)
       return {
         available: false,
@@ -509,11 +783,13 @@ export async function planLockedCoveredCallOpen(
               value: pending.isNative ? pending.assets : undefined,
             },
           ]
-    const pendingCalls = [
-      ...depositCalls(assetTracker, params.pendingDeposits?.asset),
-      ...depositCalls(quoteTracker, params.pendingDeposits?.quote),
-    ]
-    const precedingCalls = pendingCalls.length > 0 ? pendingCalls : undefined
+    const precedingCallsFor = (draft: LockedCoveredCallOpenDraft) => {
+      const calls = [
+        ...depositCalls(assetTracker, assetDepositFor(draft)),
+        ...depositCalls(quoteTracker, params.pendingDeposits?.quote),
+      ]
+      return calls.length > 0 ? calls : undefined
+    }
     const verify = (draft: LockedCoveredCallOpenDraft) =>
       simulateDispatch({
         client,
@@ -522,7 +798,8 @@ export async function planLockedCoveredCallOpen(
         existingPositionIdList: params.existingPositionIds,
         ...draft.dispatch,
         blockNumber,
-        precedingCalls,
+        precedingCalls: precedingCallsFor(draft),
+        followingCalls: guard ? [liquidationRead(draft.dispatch.finalPositionIdList)] : undefined,
       })
     type Verified = Extract<Awaited<ReturnType<typeof verify>>, { success: true }>
     const settle = (
@@ -540,8 +817,10 @@ export async function planLockedCoveredCallOpen(
         }
       const assetFirst = params.assetIdx === 0n
       // The plan's promise is that the lock stays whole: an opening that takes asset from
-      // the account, beyond rounding, is not offered.
-      const assetTaken = -(assetFirst ? tokenFlow.delta0 : tokenFlow.delta1)
+      // the account, beyond rounding, is not offered. Interest the account's other positions
+      // already owe is settled by any mint; paying it is not the opening taking the lock.
+      const interestOwed = (assetFirst ? tokenFlow.interestOwed0 : tokenFlow.interestOwed1) ?? 0n
+      const assetTaken = -(assetFirst ? tokenFlow.delta0 : tokenFlow.delta1) - interestOwed
       if (assetTaken > SETTLEMENT_ROUNDING)
         return {
           available: false,
@@ -560,6 +839,22 @@ export async function planLockedCoveredCallOpen(
         simulations,
         gasEstimate: result.gasEstimate,
         ...(result.precedingGasUsed ? { pendingDepositGas: result.precedingGasUsed } : {}),
+        ...(draft.assetRequired !== undefined && {
+          assetToDeposit: assetDepositFor(draft)?.assets ?? 0n,
+        }),
+        ...(() => {
+          const after = guard && liquidationBefore ? liquidationAfter(result) : undefined
+          return guard && liquidationBefore && after
+            ? {
+                liquidation: {
+                  currentTick: market.currentTick,
+                  minDistanceTicks: guard.minDistanceTicks,
+                  before: liquidationBefore,
+                  after,
+                },
+              }
+            : {}
+        })(),
         _meta: result._meta,
       }
     }
@@ -613,12 +908,39 @@ export async function planLockedCoveredCallOpen(
       return { available: false, reason: 'simulation-failed', detail: error.message, error }
     }
 
-    const first = await verify(whole)
-    if (first.success) return settle(whole, first, 'whole', 1)
-    if (!revertedWith(first.error, 'AccountInsolvent')) return failed(first.error)
+    /** The smallest verified call that broke the liquidation guard. */
+    let breached: { draft: LockedCoveredCallOpenDraft; after?: LiquidationTicks } | undefined
+    const closer = (): LockedCoveredCallOpenPlan | undefined =>
+      (breached &&
+        guard &&
+        liquidationBefore && {
+          available: false,
+          reason: 'liquidation-closer',
+          detail:
+            breached.after === undefined
+              ? 'The liquidation prices after the opening could not be read.'
+              : `The opening brings a liquidation price within ${guard.minDistanceTicks} ticks of the current tick.`,
+          positionSize: breached.draft.positionSize,
+          liquidation: {
+            currentTick: market.currentTick,
+            minDistanceTicks: guard.minDistanceTicks,
+            before: liquidationBefore,
+            after: breached.after,
+          },
+        }) ||
+      undefined
 
-    // The pool's utilization asks for more than the call's size in collateral: the buffered
-    // call always fits, and anything between it and the whole lock may.
+    const first = await verify(whole)
+    if (first.success) {
+      const breach = liquidationBreach(first)
+      if (!breach) return settle(whole, first, 'whole', 1)
+      breached = { draft: whole, ...breach }
+    } else if (!revertedWith(first.error, 'AccountInsolvent')) return failed(first.error)
+
+    // The account cannot back the whole lock: the pool's utilization asks for more than the
+    // call's size in collateral, the account's other positions use part of it, or the call
+    // brings a liquidation price too close. The buffered call fits where the lock is all the
+    // account backs, and anything between it and the whole lock may.
     const buffered = getMaxCoveredCallSize(lockAmount, {
       costBps: SOLVENCY_MARGIN_BPS,
       mintBuffer: market.mintBuffer,
@@ -631,20 +953,40 @@ export async function planLockedCoveredCallOpen(
         funding,
       ),
     ).reverse()
+    // A smaller two-sided call needs more asset brought (the mint hands back less of it): one
+    // the account cannot bring is skipped, not simulated short of it.
     const results = await Promise.all(
-      drafts.map((draft) => (draft.available ? verify(draft) : undefined)),
+      drafts.map((draft) => (draft.available && !assetShort(draft) ? verify(draft) : undefined)),
     )
     for (const [index, draft] of drafts.entries()) {
       const result = results[index]
-      if (draft.available && result?.success)
-        return settle(draft, result, 'reduced', 1 + drafts.length)
+      if (!draft.available || !result?.success) continue
+      const breach = liquidationBreach(result)
+      if (!breach) return settle(draft, result, 'reduced', 1 + drafts.length)
+      breached = { draft, ...breach }
     }
+    const refused = closer()
+    if (refused) return refused
     const smallest = drafts[drafts.length - 1]
     if (!smallest.available) return smallest
+    if (assetShort(smallest) && smallest.assetRequired !== undefined)
+      return {
+        available: false,
+        reason: 'asset-short',
+        detail: `The smallest call takes ${smallest.assetRequired} of the asset and the account holds ${assetAvailable}.`,
+        positionSize: smallest.positionSize,
+        assetRequired: smallest.assetRequired,
+        assetAvailable,
+      }
     const last = results[results.length - 1]
-    return last !== undefined && !last.success ? failed(last.error, smallest) : failed(first.error)
+    if (last !== undefined && !last.success) return failed(last.error, smallest)
+    // A whole lock that verified was refused only by the guard, and `closer` reported it.
+    return first.success
+      ? { available: false, reason: 'simulation-failed', detail: 'No smaller call verified.' }
+      : failed(first.error)
   }
 
+  if (params.funding !== undefined) return attempt(params.funding)
   const plan = await attempt()
   // The mint's own swap is tried first. Where the chain refuses it, the swap ahead of the
   // mint still opens the call, at a cost paid from the account's quote.

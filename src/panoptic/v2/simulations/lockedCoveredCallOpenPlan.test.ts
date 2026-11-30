@@ -1,8 +1,10 @@
-import type { PublicClient } from 'viem'
+import { type PublicClient, decodeFunctionData, encodeFunctionResult } from 'viem'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { collateralTrackerV2Abi } from '../../../generated'
 import { quoteExactInputSwap } from '../../../uniswap/exactInputSwap'
 import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
+import { panopticQueryAbi } from '../abis/panopticQuery'
 import { AccountInsolventError, NotEnoughTokensError, PanopticError } from '../errors'
 import { tickToSqrtPriceX96 } from '../formatters/tick'
 import { getLegLiquidityRange } from '../greeks/legLiquidity'
@@ -10,6 +12,7 @@ import { getPoolLiquidities } from '../reads/liquidity'
 import { DEFAULT_MINT_BUFFER } from '../reads/mintBuffer'
 import { getPool, getRiskParameters } from '../reads/pool'
 import { decodeTokenId } from '../tokenId/decode'
+import { NO_LOWER_LIQUIDATION_TICK, NO_UPPER_LIQUIDATION_TICK } from '../utils/constants'
 import type { CoveredCallOpenMarket } from './coveredCallOpenPlan'
 import {
   type LockedCoveredCallOpenRequest,
@@ -226,6 +229,77 @@ describe('draftLockedCoveredCallOpen', () => {
     expect(draftLockedCoveredCallOpen(MARKET, { ...REQUEST, slippageBps: 1n }, LOCK * 50n)).toEqual(
       expect.objectContaining({ available: false, reason: 'pool-cannot-fund' }),
     )
+  })
+})
+
+describe('draftLockedCoveredCallOpen, funded from both tokens', () => {
+  it.each([
+    ['token0', MARKET, REQUEST],
+    ['token1', MIRRORED_MARKET, MIRRORED_REQUEST],
+  ] as const)(
+    'mints without a swap and asks for the range’s share of each token (asset is %s)',
+    (_asset, market, request) => {
+      const draft = drafted(market, request, LOCK, 'two-sided')
+      expect(draft.funding).toBe('two-sided')
+      expect(draft.swap.amountIn).toBe(0n)
+      expect(draft.absorbed).toBe(0n)
+      // A single mint with ascending limits: no swap ahead of it and none inside it.
+      expect(draft.dispatch.positionIdList).toEqual([draft.tokenId])
+      const [low, high] = draft.dispatch.tickAndSpreadLimits[0]
+      expect(low).toBeLessThan(high)
+      const atSpot = mintedRange(market, request, draft)
+      // The account brings the range's asset (plus the asset commission and a price cushion)
+      // and the mint hands back the rest, so the account then holds the call's size.
+      const assetRequired = draft.assetRequired ?? 0n
+      expect(assetRequired).toBeGreaterThanOrEqual(atSpot.asset + commission(LOCK))
+      expect(assetRequired).toBeLessThan(LOCK)
+      expect(draft.quote.range).toBeGreaterThanOrEqual(atSpot.quote + draft.upfrontQuote)
+      expect(draft.quote.swap).toBe(0n)
+      const { swap, commission: fee, cushion, range, reserved } = draft.quote
+      expect(draft.quote.required).toBe(swap + fee + cushion + range + reserved)
+    },
+  )
+
+  it('keeps the whole lock in the account when the call is smaller than it', () => {
+    const size = (LOCK * 9n) / 10n
+    const whole = drafted(MARKET, REQUEST, LOCK, 'two-sided')
+    const reduced = drafted(MARKET, REQUEST, size, 'two-sided')
+    const atSpot = mintedRange(MARKET, REQUEST, reduced)
+    // What the mint hands back of the smaller call, plus the asset brought, comes to the lock.
+    const handedBack = size - atSpot.asset
+    const brought = reduced.assetRequired ?? 0n
+    expect(brought + handedBack - commission(size)).toBeGreaterThanOrEqual(LOCK)
+    // Above it by what the price cushion adds: the range's asset at a slightly lower price.
+    expect(brought + handedBack - commission(size) - LOCK).toBeLessThan(LOCK / 100n)
+    // A smaller call takes less of the range's asset back, so more is brought for it.
+    expect(brought).toBeGreaterThan(whole.assetRequired ?? 0n)
+  })
+
+  it('counts the call commission paid in the asset in what the opening spends', () => {
+    const spent: bigint[] = []
+    const draft = drafted(
+      MARKET,
+      {
+        ...REQUEST,
+        reservedQuote: (call) => {
+          spent.push(call.spent)
+          return 0n
+        },
+      },
+      LOCK,
+      'two-sided',
+    )
+    const commissionInQuote = (commission(LOCK) * draft.quoteValue) / LOCK
+    expect(spent[0] - draft.quote.commission).toBeGreaterThanOrEqual(commissionInQuote - 1n)
+    expect(spent[0] - draft.quote.commission).toBeLessThanOrEqual(commissionInQuote + 1n)
+    // It is paid from the asset brought: neither the quote asked for nor the credit takes it.
+    expect(draft.absorbed).toBe(0n)
+  })
+
+  it('leaves the other modes with no range cost', () => {
+    expect(drafted(MARKET, REQUEST, LOCK).quote.range).toBe(0n)
+    expect(drafted(MARKET, REQUEST, LOCK, 'prefixed-swap').quote.range).toBe(0n)
+    expect(drafted(MARKET, REQUEST, LOCK).assetRequired).toBeUndefined()
   })
 })
 
@@ -509,6 +583,21 @@ describe('planLockedCoveredCallOpen', () => {
     )
   })
 
+  it('does not count interest the account already owed, which the mint settles, as taken', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValueOnce({
+      ...success,
+      tokenFlow: { ...FLOW, delta0: -1_000n, interestOwed0: 1_000n },
+    })
+    expect((await plan()).available).toBe(true)
+    vi.mocked(simulateDispatch).mockResolvedValueOnce({
+      ...success,
+      tokenFlow: { ...FLOW, delta0: -1_009n, interestOwed0: 1_000n },
+    })
+    expect(await plan()).toEqual(
+      expect.objectContaining({ available: false, reason: 'simulation-failed' }),
+    )
+  })
+
   it('swaps ahead of the mint when the pool cannot front the quote the mint needs', async () => {
     const base = await vi.mocked(getPool).getMockImplementation()?.({} as never)
     vi.mocked(getPool).mockResolvedValue({
@@ -562,5 +651,310 @@ describe('planLockedCoveredCallOpen', () => {
     expect(result.pendingDepositGas).toEqual([46n, 90n, 91n])
     const calls = vi.mocked(simulateDispatch).mock.calls[0][0].precedingCalls
     expect(calls?.map((call) => call.to)).toEqual([ASSET_TOKEN, ASSET_TRACKER, QUOTE_TRACKER])
+  })
+
+  describe('with two-sided funding', () => {
+    const twoSided = drafted(MARKET, REQUEST, LOCK, 'two-sided')
+    const assetRequired = twoSided.assetRequired ?? 0n
+    const depositedAsset = (index = 0) => {
+      const call = vi
+        .mocked(simulateDispatch)
+        .mock.calls[index][0].precedingCalls?.find((item) => item.to === ASSET_TRACKER)
+      if (call === undefined) return 0n
+      const { args } = decodeFunctionData({ abi: collateralTrackerV2Abi, data: call.data })
+      return args[0] as bigint
+    }
+
+    it('deposits only the asset the range takes, and opens with no swap', async () => {
+      vi.mocked(simulateDispatch).mockResolvedValueOnce(success)
+      const result = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: 0n,
+        pendingDeposits: { asset: { assets: LOCK } },
+      })
+      if (!result.available) throw new Error(result.reason)
+      expect(result.funding).toBe('two-sided')
+      expect(result.assetToDeposit).toBe(assetRequired)
+      expect(depositedAsset()).toBe(assetRequired)
+      const [params] = vi.mocked(simulateDispatch).mock.calls[0]
+      // One mint, no prepended swap leg, with ascending limits: no swap at mint.
+      expect(params.positionIdList).toHaveLength(1)
+      const [low, high] = params.tickAndSpreadLimits[0]
+      expect(low).toBeLessThan(high)
+    })
+
+    it('deposits nothing where the account already holds the range’s asset', async () => {
+      vi.mocked(simulateDispatch).mockResolvedValueOnce(success)
+      const result = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: assetRequired,
+        pendingDeposits: { asset: { assets: LOCK } },
+      })
+      if (!result.available) throw new Error(result.reason)
+      expect(result.assetToDeposit).toBe(0n)
+      expect(vi.mocked(simulateDispatch).mock.calls[0][0].precedingCalls).toBeUndefined()
+    })
+
+    it('refuses, without simulating, where the account cannot bring the range’s asset', async () => {
+      const result = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: 0n,
+        pendingDeposits: { asset: { assets: assetRequired - 1n } },
+      })
+      expect(result).toMatchObject({
+        available: false,
+        reason: 'asset-short',
+        assetRequired,
+        assetAvailable: assetRequired - 1n,
+      })
+      expect(simulateDispatch).not.toHaveBeenCalled()
+    })
+
+    it('makes up asset the account owes elsewhere in the same deposit', async () => {
+      const owed = 5n * 10n ** 18n
+      vi.mocked(simulateDispatch).mockResolvedValueOnce(success)
+      const result = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: -owed,
+        pendingDeposits: { asset: { assets: LOCK } },
+      })
+      if (!result.available) throw new Error(result.reason)
+      expect(result.assetToDeposit).toBe(assetRequired + owed)
+      expect(depositedAsset()).toBe(assetRequired + owed)
+      // Without room for what is owed, the opening is not offered.
+      const short = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: -owed,
+        pendingDeposits: { asset: { assets: assetRequired } },
+      })
+      expect(short).toMatchObject({
+        available: false,
+        reason: 'asset-short',
+        assetAvailable: assetRequired - owed,
+      })
+    })
+
+    it('skips smaller calls the account cannot bring the asset for', async () => {
+      // The whole lock is insolvent; every smaller call needs more asset than is available.
+      vi.mocked(simulateDispatch).mockResolvedValue(insolvent)
+      const result = await plan({
+        funding: 'two-sided',
+        quoteAvailable: twoSided.quote.required,
+        assetHeld: 0n,
+        pendingDeposits: { asset: { assets: assetRequired } },
+      })
+      expect(result).toMatchObject({ available: false, reason: 'asset-short' })
+      if (result.available || result.reason !== 'asset-short') return
+      expect(result.assetRequired).toBeGreaterThan(assetRequired)
+      expect(result.positionSize).toBeLessThan(LOCK)
+      // Only the whole lock was simulated.
+      expect(simulateDispatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks for the range’s quote, and falls back to no other funding', async () => {
+      const result = await plan({ funding: 'two-sided', quoteAvailable: 0n })
+      expect(result).toMatchObject({ available: false, reason: 'quote-short' })
+      if (result.available || result.reason !== 'quote-short') return
+      expect(result.quote.range).toBeGreaterThan(0n)
+      vi.mocked(simulateDispatch).mockResolvedValue(failure(new PanopticError('reverted')))
+      const failed = await plan({ funding: 'two-sided', quoteAvailable: twoSided.quote.required })
+      expect(failed).toMatchObject({ available: false, reason: 'simulation-failed' })
+      expect(
+        vi
+          .mocked(simulateDispatch)
+          .mock.calls.every(([params]) => params.positionIdList.length === 1),
+      ).toBe(true)
+    })
+  })
+})
+
+describe('planLockedCoveredCallOpen, keeping liquidation prices away', () => {
+  const POOL = '0x0000000000000000000000000000000000000030' as const
+  const META = { blockNumber: 123n, blockTimestamp: 456n, blockHash: '0x01' as const }
+  const HELD = [9n]
+  const TICK = MARKET.currentTick
+  const GUARD = { minDistanceTicks: 2_000n }
+  const ticks = (down: bigint | null, up: bigint | null) =>
+    encodeFunctionResult({
+      abi: panopticQueryAbi,
+      functionName: 'getLiquidationPrices',
+      result: [
+        Number(down === null ? NO_LOWER_LIQUIDATION_TICK : TICK - down),
+        Number(up === null ? NO_UPPER_LIQUIDATION_TICK : TICK + up),
+      ],
+    })
+  const FLOW = {
+    delta0: 3n,
+    delta1: -1_300_000n,
+    balanceBefore0: LOCK,
+    balanceBefore1: 50_000_000n,
+    balanceAfter0: LOCK + 3n,
+    balanceAfter1: 48_700_000n,
+    tickBefore: TICK,
+    tickAfter: TICK,
+  }
+  /** A verified mint leaving liquidation prices `down` and `up` ticks from the current tick. */
+  const leaves = (after?: `0x${string}`) => ({
+    success: true as const,
+    data: {} as never,
+    gasEstimate: 1n,
+    tokenFlow: FLOW,
+    followingCallResults: [after],
+    _meta: META,
+  })
+  const call = vi.fn()
+  const plan = (before: `0x${string}`) => {
+    call.mockResolvedValue({ data: before })
+    return planLockedCoveredCallOpen({
+      ...REQUEST,
+      existingPositionIds: HELD,
+      client: {
+        getBlockNumber: vi.fn().mockResolvedValue(123n),
+        readContract: vi.fn().mockResolvedValue([MARKET.sqrtPriceX96, -254964, 0, 0, 0, 0, true]),
+        call,
+      } as unknown as PublicClient,
+      poolAddress: POOL,
+      chainId: 1n,
+      account: '0x0000000000000000000000000000000000000040',
+      quoteAvailable: 50_000_000n,
+      liquidationGuard: GUARD,
+    })
+  }
+  const sizeOf = (params: Parameters<typeof simulateDispatch>[0]) =>
+    params.positionSizes.at(-1) ?? 0n
+
+  beforeEach(() => {
+    vi.mocked(simulateDispatch).mockReset()
+    vi.mocked(getPool).mockResolvedValue({
+      poolId: MARKET.poolId,
+      tickSpacing: MARKET.tickSpacing,
+      currentTick: MARKET.currentTick,
+      sqrtPriceX96: tickToSqrtPriceX96(MARKET.currentTick),
+      collateralTracker0: {
+        address: '0x0000000000000000000000000000000000000020',
+        token: '0x0000000000000000000000000000000000000012',
+        totalAssets: LOCK,
+        insideAMM: 0n,
+      },
+      collateralTracker1: {
+        address: '0x0000000000000000000000000000000000000021',
+        token: '0x0000000000000000000000000000000000000011',
+        totalAssets: 1n,
+        insideAMM: 0n,
+      },
+      metadata: { isV4: false, fee: 3000n, underlyingPoolId: POOL },
+    } as unknown as Awaited<ReturnType<typeof getPool>>)
+    vi.mocked(getRiskParameters).mockResolvedValue({
+      mintBuffer: DEFAULT_MINT_BUFFER,
+      commissionRate: 3n,
+    } as Awaited<ReturnType<typeof getRiskParameters>>)
+    vi.mocked(getPoolLiquidities).mockResolvedValue({
+      ticks: [...PROFILE.ticks],
+      liquidityNets: [...PROFILE.liquidity],
+      _meta: META,
+    })
+  })
+
+  it('reads the liquidation prices after the mint it verifies', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(ticks(5_000n, 5_000n)))
+    const result = await plan(ticks(null, null))
+    if (!result.available) throw new Error(result.reason)
+    expect(result.sizing).toBe('whole')
+    expect(result.liquidation).toEqual({
+      currentTick: TICK,
+      minDistanceTicks: 2_000n,
+      before: { down: null, up: null },
+      after: { down: TICK - 5_000n, up: TICK + 5_000n },
+    })
+    const [params] = vi.mocked(simulateDispatch).mock.calls[0]
+    expect(params.followingCalls).toHaveLength(1)
+    expect(params.followingCalls?.[0].to).toBe('0x0000000000000e1aE9c66C1c3B0A547D23389C93')
+    // Before, the account's own positions; after, the list the dispatch leaves.
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ blockNumber: 123n }))
+  })
+
+  it('refuses without simulating where the prices before the opening cannot be read', async () => {
+    call.mockRejectedValue(new Error('execution reverted'))
+    const reverted = await planLockedCoveredCallOpen({
+      ...REQUEST,
+      existingPositionIds: HELD,
+      client: {
+        getBlockNumber: vi.fn().mockResolvedValue(123n),
+        readContract: vi.fn().mockResolvedValue([MARKET.sqrtPriceX96, -254964, 0, 0, 0, 0, true]),
+        call,
+      } as unknown as PublicClient,
+      poolAddress: POOL,
+      chainId: 1n,
+      account: '0x0000000000000000000000000000000000000040',
+      quoteAvailable: 50_000_000n,
+      liquidationGuard: GUARD,
+    })
+    expect(reverted).toMatchObject({
+      available: false,
+      reason: 'liquidation-closer',
+      liquidation: { currentTick: TICK, minDistanceTicks: 2_000n },
+    })
+    if (!reverted.available && reverted.reason === 'liquidation-closer')
+      expect(reverted.liquidation.before).toBeUndefined()
+    expect(simulateDispatch).not.toHaveBeenCalled()
+    // An empty answer (no data) fails closed the same way.
+    expect(await plan('0x')).toMatchObject({ reason: 'liquidation-closer' })
+  })
+
+  it('writes a smaller call where the whole lock brings a liquidation price too close', async () => {
+    // The closer the call's size to the lock, the closer the price that liquidates it.
+    vi.mocked(simulateDispatch).mockImplementation(async (params) =>
+      leaves(ticks(sizeOf(params) <= 96n * 10n ** 18n ? 2_000n : 1_999n, null)),
+    )
+    const result = await plan(ticks(null, null))
+    if (!result.available) throw new Error(result.reason)
+    expect(result.sizing).toBe('reduced')
+    expect(result.positionSize).toBeLessThanOrEqual(96n * 10n ** 18n)
+  })
+
+  it('lets a price already closer than the guard stay where it is, and no closer', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(ticks(500n, null)))
+    const kept = await plan(ticks(500n, null))
+    expect(kept.available).toBe(true)
+    // The search resolves to a tick: one tick closer is the same price.
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(ticks(499n, null)))
+    expect((await plan(ticks(500n, null))).available).toBe(true)
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(ticks(498n, null)))
+    const moved = await plan(ticks(500n, null))
+    if (moved.available || moved.reason !== 'liquidation-closer')
+      throw new Error('expected refusal')
+  })
+
+  it('refuses when every call it tries breaks the guard, with the prices before and after', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(ticks(3_000n, 1_500n)))
+    const result = await plan(ticks(null, 4_000n))
+    if (result.available || result.reason !== 'liquidation-closer')
+      throw new Error('expected refusal')
+    expect(result.liquidation).toEqual({
+      currentTick: TICK,
+      minDistanceTicks: 2_000n,
+      before: { down: null, up: TICK + 4_000n },
+      after: { down: TICK - 3_000n, up: TICK + 1_500n },
+    })
+    // The smallest call tried is the one reported.
+    expect(result.positionSize).toBe(
+      vi
+        .mocked(simulateDispatch)
+        .mock.calls.map(([params]) => sizeOf(params))
+        .reduce((a, b) => (a < b ? a : b)),
+    )
+  })
+
+  it('fails closed when the prices after the mint cannot be read', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValue(leaves(undefined))
+    const result = await plan(ticks(null, null))
+    if (result.available || result.reason !== 'liquidation-closer')
+      throw new Error('expected refusal')
+    expect(result.liquidation.after).toBeUndefined()
   })
 })

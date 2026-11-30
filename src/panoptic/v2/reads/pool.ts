@@ -715,24 +715,85 @@ export async function getOracleState(params: GetOracleStateParams): Promise<Orac
   // safety checks at the same block.
   const [[oracleTicks, twapTick], _meta] = await Promise.all([
     client.multicall({
-      contracts: [
-        {
-          address: poolAddress,
-          abi: panopticPoolV2Abi,
-          functionName: 'getOracleTicks',
-        },
-        {
-          address: poolAddress,
-          abi: panopticPoolV2Abi,
-          functionName: 'getTWAP',
-        },
-      ],
+      contracts: oracleStateContracts(poolAddress),
       allowFailure: false,
       blockNumber: targetBlockNumber,
     }),
     params._meta ?? getBlockMeta({ client, blockNumber: targetBlockNumber }),
   ])
 
+  return decodeOracleState(oracleTicks, twapTick, _meta)
+}
+
+export interface GetOracleStatesParams {
+  /** viem PublicClient */
+  client: PublicClient
+  /** PanopticPool addresses */
+  poolAddresses: readonly Address[]
+  /** Optional block number for historical queries */
+  blockNumber?: bigint
+  /** Optional pre-fetched block metadata (skips getBlockMeta RPC call) */
+  _meta?: BlockMeta
+}
+
+/** One pool's result from {@link getOracleStates}: its state, or why its read failed. */
+export type OracleStateResult =
+  | { status: 'success'; result: OracleState }
+  | { status: 'failure'; error: Error }
+
+/**
+ * Get the oracle state of several pools in one multicall.
+ *
+ * ## Same-Block Guarantee
+ * One aggregate call + block meta fetch at the same block. A pool whose read reverts fails
+ * alone; the whole call rejects only when the RPC request itself fails.
+ *
+ * @param params - The parameters
+ * @returns One result per pool, in `poolAddresses` order
+ */
+export async function getOracleStates(params: GetOracleStatesParams): Promise<OracleStateResult[]> {
+  const { client, poolAddresses, blockNumber } = params
+  if (poolAddresses.length === 0) return []
+
+  const targetBlockNumber =
+    blockNumber ?? params._meta?.blockNumber ?? (await client.getBlockNumber())
+
+  const [results, _meta] = await Promise.all([
+    client.multicall({
+      contracts: poolAddresses.flatMap(oracleStateContracts),
+      allowFailure: true,
+      blockNumber: targetBlockNumber,
+    }),
+    params._meta ?? getBlockMeta({ client, blockNumber: targetBlockNumber }),
+  ])
+
+  return poolAddresses.map((_, i): OracleStateResult => {
+    const ticks = results[2 * i]
+    const twap = results[2 * i + 1]
+    if (ticks.status === 'failure') return { status: 'failure', error: ticks.error }
+    if (twap.status === 'failure') return { status: 'failure', error: twap.error }
+    // flatMap loses each call's own return type; the pair order is fixed by oracleStateContracts.
+    const oracleTicks = ticks.result as readonly [number, number, number, number, bigint]
+    return {
+      status: 'success',
+      result: decodeOracleState(oracleTicks, twap.result as number, _meta),
+    }
+  })
+}
+
+/** `getOracleTicks` and `getTWAP` of one pool, in that order. */
+function oracleStateContracts(poolAddress: Address) {
+  return [
+    { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'getOracleTicks' },
+    { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'getTWAP' },
+  ] as const
+}
+
+function decodeOracleState(
+  oracleTicks: readonly [number, number, number, number, bigint],
+  twapTick: number,
+  _meta: BlockMeta,
+): OracleState {
   // oracleTicks returns: currentTick, spotTick, medianTick, latestTick, oraclePack
   const [currentTick, spotTick, medianTick, latestTick, oraclePack] = oracleTicks
 

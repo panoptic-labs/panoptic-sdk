@@ -106,3 +106,31 @@ describe('simulateWithTokenFlow after preceding calls', () => {
     expect(result.rawError).toBe(revert)
   })
 })
+
+describe('simulateWithTokenFlow with following calls', () => {
+  const read = { to: user, data: '0x02' } as const
+  const results = encodeAbiParameters([{ type: 'bytes[]' }], [[assets, tick, '0x', tick, assets]])
+
+  it('simulates them after the call and returns what each returned, failures undefined', async () => {
+    vi.mocked(simulateCalls).mockResolvedValueOnce({
+      results: [
+        { status: 'success', gasUsed: 700n, data: results },
+        { status: 'success', gasUsed: 50n, data: '0xabcd' },
+        { status: 'failure', gasUsed: 0n, data: '0x', error: new Error('revert') },
+      ],
+    } as never)
+    const result = await simulateWithTokenFlow({
+      client: clientWith(vi.fn().mockRejectedValue(new Error('rpc'))),
+      poolAddress: pool,
+      user,
+      callData: '0x',
+      followingCalls: [read, read],
+    })
+    expect(result).toMatchObject({ success: true, gasEstimate: 700n })
+    expect(result.followingCallResults).toEqual(['0xabcd', undefined])
+    expect(result.precedingGasUsed).toBeUndefined()
+    const sent = vi.mocked(simulateCalls).mock.calls.at(-1)?.[1]
+    expect(sent?.calls).toHaveLength(3)
+    expect(sent?.calls[1]).toEqual(read)
+  })
+})

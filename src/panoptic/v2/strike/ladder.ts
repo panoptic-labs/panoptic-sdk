@@ -158,6 +158,7 @@ function cmp(a: Fraction, b: Fraction): -1 | 0 | 1 {
   return l === r ? 0 : l < r ? -1 : 1
 }
 
+const HALF: Fraction = { numerator: 1n, denominator: 2n }
 const LADDER_MIN: Fraction = fromBigint(1n)
 /** Largest normalised price on the ladder. Prices above are "outside". */
 const LADDER_MAX: Fraction = fromBigint(1_000_000n)
@@ -193,6 +194,8 @@ function powerOfTen(k: bigint): Fraction {
 
 /** floor(log10(f)) for a positive fraction. */
 function floorLog10(f: Fraction): bigint {
+  // A non-positive input would walk e down forever over ever-larger powers of ten.
+  if (f.numerator <= 0n) throw new PanopticValidationError('floorLog10 needs a positive fraction')
   let e = BigInt(f.numerator.toString().length - f.denominator.toString().length)
   while (cmp(f, powerOfTen(e)) < 0) e -= 1n
   while (cmp(f, powerOfTen(e + 1n)) >= 0) e += 1n
@@ -299,8 +302,8 @@ function floorMultipleStrict(x: Fraction, inc: Fraction): Fraction {
 /**
  * The rung set is `{ r : r is a multiple of incrementAt(r) }`. Because the
  * increment grows with price, a multiple of a finer increment can land inside a
- * coarser band where it is no longer a rung; these helpers push such a candidate
- * up/down until it is a multiple of its own band's increment.
+ * coarser band where it is no longer a rung; `fixUp` pushes such a candidate up
+ * until it is a multiple of its own band's increment.
  */
 function isRung(r: Fraction, rf: Fraction): boolean {
   return r.numerator > 0n && isMultiple(r, incrementAt(r, rf))
@@ -308,12 +311,6 @@ function isRung(r: Fraction, rf: Fraction): boolean {
 
 function fixUp(c: Fraction, rf: Fraction): Fraction {
   for (let i = 0; i < 64 && !isRung(c, rf); i++) c = ceilMultipleStrict(c, incrementAt(c, rf))
-  return c
-}
-
-function fixDown(c: Fraction, rf: Fraction): Fraction {
-  for (let i = 0; i < 64 && c.numerator > 0n && !isRung(c, rf); i++)
-    c = floorMultipleStrict(c, incrementAt(c, rf))
   return c
 }
 
@@ -332,17 +329,21 @@ function nextRungAbove(x: Fraction, rf: Fraction): Fraction {
   return best
 }
 
-/** Largest rung strictly below `x` (may fall below the ladder floor). */
+/** Price bands probed below `x`: the rung set repeats every decade, and four halvings span one. */
+const BANDS_PROBED_BELOW = 5
+
+/** Largest rung strictly below `x`, or 0 when the increments outgrow the prices and no rung exists. */
 function prevRungBelow(x: Fraction, rf: Fraction): Fraction {
-  const incHere = incrementAt(x, rf)
-  // The band may be finer just below x; try both increments and keep the highest rung.
-  const finer = incrementAt(sub(x, incHere), rf)
-  let best: Fraction | null = null
-  for (const inc of [incHere, finer]) {
-    const c = fixDown(floorMultipleStrict(x, inc), rf)
-    if (c.numerator > 0n && cmp(c, x) < 0 && (best === null || cmp(c, best) > 0)) best = c
+  // Halving a price crosses at most one band, so the probes visit every band below x in order.
+  let probe = x
+  for (let i = 0; i < BANDS_PROBED_BELOW; i++) {
+    const inc = incrementAt(probe, rf)
+    let c = floorMultipleStrict(x, inc)
+    while (c.numerator > 0n && cmp(incrementAt(c, rf), inc) > 0) c = sub(c, inc)
+    if (c.numerator > 0n && cmp(incrementAt(c, rf), inc) === 0) return c
+    probe = mul(probe, HALF)
   }
-  return best ?? fromBigint(0n)
+  return fromBigint(0n)
 }
 
 /** Nearest rung price to a normalised price, or null when above the ladder. */

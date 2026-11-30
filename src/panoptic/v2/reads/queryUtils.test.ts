@@ -10,6 +10,7 @@ import {
   checkCollateralAcrossTicks,
   getPortfolioValue,
   optimizeTokenIdRiskPartners,
+  riskPartnerCandidates,
 } from './queryUtils'
 
 // Common mock addresses
@@ -30,6 +31,7 @@ function createMockClient(): PublicClient {
     getBlock: vi.fn().mockResolvedValue(MOCK_BLOCK),
     getBlockNumber: vi.fn().mockResolvedValue(MOCK_BLOCK.number),
     readContract: vi.fn(),
+    multicall: vi.fn(),
   } as unknown as PublicClient
 }
 
@@ -168,6 +170,106 @@ describe('PanopticQuery Utility Functions', () => {
       })
 
       expect(result).toBe(888n)
+    })
+  })
+  describe('riskPartnerCandidates', () => {
+    // The user-reported 1700/2125 call spread: leg 0 short 1700, leg 1 long 2125, unpartnered.
+    const SPREAD = 0xf0030c1e7030f00314d4203000a0888e6a0c2ddn
+    const partnerOf = (id: bigint, leg: number) => Number((id >> BigInt(64 + 48 * leg + 10)) & 3n)
+
+    it('returns the unpartnered layout first, then the swapped one, for two legs', () => {
+      const candidates = riskPartnerCandidates(SPREAD)
+      expect(candidates).toHaveLength(2)
+      expect(candidates[0]).toBe(SPREAD)
+      expect([partnerOf(candidates[1], 0), partnerOf(candidates[1], 1)]).toEqual([1, 0])
+      // Only the risk-partner bits change.
+      const partnerMask = (3n << 74n) | (3n << 122n)
+      expect(candidates[1] & ~partnerMask).toBe(SPREAD & ~partnerMask)
+    })
+
+    it('returns the tokenId unchanged for a single leg', () => {
+      const single = SPREAD & ((1n << 112n) - 1n)
+      expect(riskPartnerCandidates(single)).toEqual([single])
+    })
+  })
+
+  describe('optimizeTokenIdRiskPartners with utilizations', () => {
+    const SPREAD = 0xf0030c1e7030f00314d4203000a0888e6a0c2ddn
+    const ENGINE = '0x4444444444444444444444444444444444444444'
+    const CT0 = '0x5555555555555555555555555555555555555555'
+    const CT1 = '0x6666666666666666666666666666666666666666'
+    const required = (amount: bigint) => amount << 128n
+
+    it('picks the partnered spread when it is cheaper at live utilization', async () => {
+      const client = createMockClient()
+      vi.mocked(client.multicall)
+        .mockResolvedValueOnce([ENGINE, CT0, CT1] as never)
+        .mockResolvedValueOnce([
+          { status: 'success', result: [0n, required(3_200n), 0n] },
+          { status: 'success', result: [0n, required(750n), 0n] },
+        ] as never)
+
+      const result = await optimizeTokenIdRiskPartners({
+        client,
+        poolAddress: POOL_ADDRESS,
+        tokenId: SPREAD,
+        atTick: 202252n,
+        queryAddress: QUERY_ADDRESS,
+        utilizations: { utilization0: 9_500n, utilization1: 9_500n },
+      })
+
+      expect(result).toBe(riskPartnerCandidates(SPREAD)[1])
+      expect(client.readContract).not.toHaveBeenCalled()
+      const scoring = vi.mocked(client.multicall).mock.calls[1][0] as {
+        contracts: { functionName: string; args: readonly unknown[] }[]
+      }
+      expect(scoring.contracts[0].functionName).toBe('getMargin')
+      const balance = (scoring.contracts[0].args[0] as bigint[])[0]
+      expect((balance >> 128n) & 0xffffn).toBe(9_500n)
+      expect((balance >> 144n) & 0xffffn).toBe(9_500n)
+    })
+
+    it('keeps the unpartnered layout on a tie, like the contract', async () => {
+      const client = createMockClient()
+      vi.mocked(client.multicall)
+        .mockResolvedValueOnce([ENGINE, CT0, CT1] as never)
+        .mockResolvedValueOnce([
+          { status: 'success', result: [0n, required(700n), 0n] },
+          { status: 'success', result: [0n, required(700n), 0n] },
+        ] as never)
+
+      const result = await optimizeTokenIdRiskPartners({
+        client,
+        poolAddress: POOL_ADDRESS,
+        tokenId: SPREAD,
+        atTick: 202252n,
+        queryAddress: QUERY_ADDRESS,
+        utilizations: { utilization0: 0n, utilization1: 0n },
+      })
+
+      expect(result).toBe(SPREAD)
+    })
+
+    it('falls back to the on-chain optimizer when no candidate can be scored', async () => {
+      const client = createMockClient()
+      vi.mocked(client.multicall)
+        .mockResolvedValueOnce([ENGINE, CT0, CT1] as never)
+        .mockResolvedValueOnce([
+          { status: 'failure', error: new Error('revert') },
+          { status: 'failure', error: new Error('revert') },
+        ] as never)
+      vi.mocked(client.readContract).mockResolvedValueOnce(777n) // optimizeRiskPartners
+
+      const result = await optimizeTokenIdRiskPartners({
+        client,
+        poolAddress: POOL_ADDRESS,
+        tokenId: SPREAD,
+        atTick: 202252n,
+        queryAddress: QUERY_ADDRESS,
+        utilizations: { utilization0: 5_000n, utilization1: 5_000n },
+      })
+
+      expect(result).toBe(777n)
     })
   })
 })

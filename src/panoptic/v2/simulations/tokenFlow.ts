@@ -125,6 +125,11 @@ export interface SimulateWithTokenFlowParams {
    * is simulated on the state they leave behind, so `balanceBefore0/1` include them.
    */
   precedingCalls?: readonly PrecedingCall[]
+  /**
+   * Calls to other contracts, such as a PanopticQuery read, simulated on the state the target
+   * call leaves behind. A failed one does not fail the simulation: its result is undefined.
+   */
+  followingCalls?: readonly PrecedingCall[]
 }
 
 /**
@@ -147,6 +152,8 @@ export interface SimulateWithTokenFlowResult {
   preCallResults?: Hex[]
   /** Gas each of `precedingCalls` used, in order (only if success). */
   precedingGasUsed?: bigint[]
+  /** What each of `followingCalls` returned, in order; undefined where it failed. */
+  followingCallResults?: (Hex | undefined)[]
 }
 
 const collateralTrackersByClient = new WeakMap<
@@ -281,10 +288,12 @@ export async function simulateWithTokenFlow(
 
   try {
     const preceding = params.precedingCalls ?? []
+    const following = params.followingCalls ?? []
     let precedingGasUsed: bigint[] | undefined
+    let followingCallResults: (Hex | undefined)[] | undefined
     let simulatedGas: bigint | undefined
     const simulate = async (): Promise<readonly Hex[]> => {
-      if (preceding.length === 0)
+      if (preceding.length === 0 && following.length === 0)
         return (
           await client.simulateContract({
             address: poolAddress,
@@ -302,10 +311,11 @@ export async function simulateWithTokenFlow(
         calls: [
           ...preceding,
           { to: poolAddress, abi: multicallAbi, functionName: 'multicall', args: [multicallData] },
+          ...following,
         ],
       })
       const target = results[preceding.length]
-      if (results.length !== preceding.length + 1 || target === undefined)
+      if (results.length !== preceding.length + 1 + following.length || target === undefined)
         throw new PanopticError('The simulation returned incomplete results.')
       const before = results.slice(0, preceding.length)
       const failedAt = before.findIndex((call) => call.status === 'failure')
@@ -316,7 +326,11 @@ export async function simulateWithTokenFlow(
         )
       if (target.status === 'failure')
         throw target.error ?? new PanopticError('The simulated call reverted.')
-      precedingGasUsed = before.map((call) => call.gasUsed)
+      if (preceding.length > 0) precedingGasUsed = before.map((call) => call.gasUsed)
+      if (following.length > 0)
+        followingCallResults = results
+          .slice(preceding.length + 1)
+          .map((call) => (call.status === 'success' ? call.data : undefined))
       simulatedGas = target.gasUsed
       return decodeFunctionResult({
         abi: multicallAbi,
@@ -367,7 +381,8 @@ export async function simulateWithTokenFlow(
     // Estimate gas for the target call directly
     // A call that depends on preceding ones cannot be estimated alone; the simulation's own
     // gas stands in.
-    let gasEstimate = simulatedGas ?? 0n
+    // estimateGas: false keeps the 0n (unavailable) sentinel, even where gas was measured.
+    let gasEstimate = params.estimateGas === false ? 0n : (simulatedGas ?? 0n)
     try {
       if (params.estimateGas !== false && simulatedGas === undefined) {
         gasEstimate = await client.estimateGas({
@@ -398,6 +413,7 @@ export async function simulateWithTokenFlow(
       postCallResults,
       preCallResults,
       precedingGasUsed,
+      ...(followingCallResults ? { followingCallResults } : {}),
     }
   } catch (error) {
     return {

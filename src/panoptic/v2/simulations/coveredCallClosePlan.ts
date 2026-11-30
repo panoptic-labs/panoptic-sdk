@@ -33,6 +33,8 @@ export type CoveredCallCloseUnavailableReason =
   | 'not-covered-call'
   | 'insolvent'
   | 'simulation-failed'
+  /** The burn alone closes, but selling its leftover does not: close it as `native` instead. */
+  | 'sweep-failed'
 
 export interface PlanCoveredCallCloseParams {
   client: PublicClient
@@ -536,6 +538,13 @@ export async function planCoveredCallClose(
   // The sweep's commission is charged in the token being sold, which a full sweep
   // leaves nothing to pay: the first attempt reports it and the second sells less.
   let lastError: PanopticError | undefined
+  /** The burn closed on its own: a sweep that cannot follow it leaves the native close. */
+  const sweepFailed = (error?: PanopticError): CoveredCallClosePlan => {
+    const refused = failed(error)
+    return refused.available || refused.reason === 'insolvent'
+      ? refused
+      : { ...refused, reason: 'sweep-failed' }
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const credit = buildUniqueCredit(
       pool.poolId,
@@ -575,13 +584,13 @@ export async function planCoveredCallClose(
         _meta: swept._meta,
       }
     }
-    if (swept.success) return failed()
+    if (swept.success) return sweepFailed()
     const shortfall = getNotEnoughTokensError(swept.error, poolAddress)
     if (shortfall === null || shortfall.deficit === 0n || shortfall.deficit >= amountIn)
-      return failed(swept.error)
+      return sweepFailed(swept.error)
     lastError = swept.error
     amountIn -= shortfall.deficit + 1n
     if (amountIn === 0n) return native
   }
-  return failed(lastError)
+  return sweepFailed(lastError)
 }

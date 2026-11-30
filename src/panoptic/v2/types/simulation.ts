@@ -3,6 +3,8 @@
  * @module v2/types/simulation
  */
 
+import type { Hex } from 'viem'
+
 import type { PanopticError } from '../errors'
 import type { BlockMeta } from './meta'
 import type { Position, PositionGreeks } from './position'
@@ -52,6 +54,8 @@ export type SimulationResult<T> =
       gasEstimate: bigint
       /** Gas each transaction simulated ahead of this one used, in order. */
       precedingGasUsed?: bigint[]
+      /** What each call simulated after this one returned, in order; undefined where it failed. */
+      followingCallResults?: (Hex | undefined)[]
       tokenFlow?: TokenFlow
       _meta: BlockMeta
     }

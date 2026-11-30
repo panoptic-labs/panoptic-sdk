@@ -13,6 +13,7 @@ import { getDeltaHedgeParams } from './hedge'
 import {
   getOracleRiskParameters,
   getOracleState,
+  getOracleStates,
   getPool,
   getRiskParameters,
   getUtilization,
@@ -276,6 +277,59 @@ describe('Pool Read Functions', () => {
         blockNumber: targetBlockNumber,
         includeTransactions: false,
       })
+    })
+  })
+
+  describe('getOracleStates', () => {
+    const OTHER_POOL = '0x8888888888888888888888888888888888888888' as const
+    const meta = {
+      blockNumber: 10000000n,
+      blockTimestamp: MOCK_BLOCK.timestamp,
+      blockHash: MOCK_BLOCK.hash,
+    }
+
+    it('reads every pool in one aggregate call and isolates a failed pool', async () => {
+      const client = createMockClient()
+      const reverted = new Error('execution reverted')
+      vi.mocked(client.multicall).mockResolvedValueOnce([
+        { status: 'success', result: [100, 101, 102, 103, 123n << 232n] },
+        { status: 'success', result: 104 },
+        { status: 'success', result: [200, 201, 202, 203, 0n] },
+        { status: 'failure', error: reverted },
+      ] as never)
+
+      const results = await getOracleStates({
+        client,
+        poolAddresses: [POOL_ADDRESS, OTHER_POOL],
+        blockNumber: meta.blockNumber,
+        _meta: meta,
+      })
+
+      expect(results).toHaveLength(2)
+      expect(results[0].status).toBe('success')
+      if (results[0].status !== 'success') throw new Error('unreachable')
+      expect(results[0].result.currentTick).toBe(100n)
+      expect(results[0].result.twapTick).toBe(104n)
+      expect(results[0].result._meta).toEqual(meta)
+      expect(results[1]).toEqual({ status: 'failure', error: reverted })
+      expect(client.multicall).toHaveBeenCalledTimes(1)
+      expect(client.multicall).toHaveBeenCalledWith({
+        contracts: [
+          expect.objectContaining({ address: POOL_ADDRESS, functionName: 'getOracleTicks' }),
+          expect.objectContaining({ address: POOL_ADDRESS, functionName: 'getTWAP' }),
+          expect.objectContaining({ address: OTHER_POOL, functionName: 'getOracleTicks' }),
+          expect.objectContaining({ address: OTHER_POOL, functionName: 'getTWAP' }),
+        ],
+        allowFailure: true,
+        blockNumber: meta.blockNumber,
+      })
+      expect(client.getBlock).not.toHaveBeenCalled()
+    })
+
+    it('makes no call for no pools', async () => {
+      const client = createMockClient()
+      await expect(getOracleStates({ client, poolAddresses: [] })).resolves.toEqual([])
+      expect(client.multicall).not.toHaveBeenCalled()
     })
   })
 

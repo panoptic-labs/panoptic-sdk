@@ -29,7 +29,10 @@ export {
   WithdrawalShortfallError,
 } from './dispatchWithdrawal'
 export {
+  type LiquidationGuard,
+  type LiquidationTicks,
   type LockedCoveredCallAmendment,
+  type LockedCoveredCallFunding,
   type LockedCoveredCallOpenDraft,
   type LockedCoveredCallOpenPlan,
   type LockedCoveredCallOpenRequest,
