@@ -19,6 +19,7 @@ import {
   type CoveredCallOpenMarket,
   type CoveredCallOpenRequest,
   draftCoveredCallOpen,
+  getV4SwapFee,
   planAssetOnlyCoveredCallOpen,
 } from './coveredCallOpenPlan'
 import type { DispatchIntent } from './creditWrap'
@@ -302,6 +303,16 @@ describe('draftCoveredCallOpen', () => {
   })
 })
 
+describe('getV4SwapFee', () => {
+  it('adds the directional protocol fee to the LP fee, as Uniswap V4 does', () => {
+    // 1000 pips one-for-zero, 500 pips zero-for-one
+    const protocolFee = (1000n << 12n) | 500n
+    expect(getV4SwapFee(protocolFee, 9000n, false)).toBe(1000n + 9000n - 9n)
+    expect(getV4SwapFee(protocolFee, 9000n, true)).toBe(500n + 9000n - 4n)
+    expect(getV4SwapFee(0n, 3000n, true)).toBe(3000n)
+  })
+})
+
 describe('planAssetOnlyCoveredCallOpen', () => {
   const POOL = '0x0000000000000000000000000000000000000030' as const
   const QUOTE_TOKEN = '0x0000000000000000000000000000000000000011' as const
@@ -331,6 +342,7 @@ describe('planAssetOnlyCoveredCallOpen', () => {
   const plan = (
     idleQuote = 0n,
     pendingDeposit?: { assets: bigint; approves?: boolean; isNative?: boolean },
+    metadata: Record<string, unknown> = { isV4: false, fee: 3000n, underlyingPoolId: POOL },
   ) => {
     vi.mocked(getPool).mockResolvedValue({
       poolId: MARKET.poolId,
@@ -349,7 +361,7 @@ describe('planAssetOnlyCoveredCallOpen', () => {
         totalAssets: idleQuote + 1n,
         insideAMM: 0n,
       },
-      metadata: { isV4: false, fee: 3000n, underlyingPoolId: POOL },
+      metadata,
     } as unknown as Awaited<ReturnType<typeof getPool>>)
     return planAssetOnlyCoveredCallOpen({
       ...REQUEST,
@@ -424,6 +436,32 @@ describe('planAssetOnlyCoveredCallOpen', () => {
     expect(readContract).toHaveBeenCalledWith(
       expect.objectContaining({ address: POOL, functionName: 'slot0', blockNumber: 123n }),
     )
+  })
+
+  it('prices a V4 swap at the slot0 price and LP fee, with the protocol fee on top', async () => {
+    const V4_POOL_ID = `0x${'ab'.repeat(32)}` as const
+    // getSlot0: price, tick, packed protocol fee (1000 pips each way), LP fee
+    readContract.mockReset().mockResolvedValue([MARKET.sqrtPriceX96, -254964, 4_097_000, 3000])
+    vi.mocked(simulateDispatch).mockResolvedValue(success)
+    const result = await plan(0n, undefined, {
+      isV4: true,
+      fee: 3000n,
+      underlyingPoolId: V4_POOL_ID,
+    })
+    if (!result.available) throw new Error(result.reason)
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: '0x7ffe42c4a5deea5b0fec41c94c136cf115597227',
+        functionName: 'getSlot0',
+        args: [V4_POOL_ID],
+        blockNumber: 123n,
+      }),
+    )
+    const lpFeeOnly = draftCoveredCallOpen({ ...MARKET, isV4: true }, REQUEST)
+    const withProtocolFee = draftCoveredCallOpen({ ...MARKET, isV4: true, feePips: 3997n }, REQUEST)
+    if (!lpFeeOnly.available || !withProtocolFee.available) throw new Error('expected drafts')
+    expect(withProtocolFee.swap).not.toEqual(lpFeeOnly.swap)
+    expect(result.swap).toEqual(withProtocolFee.swap)
   })
 
   it('undoes the share dilution in a reported quote shortfall before correcting once', async () => {

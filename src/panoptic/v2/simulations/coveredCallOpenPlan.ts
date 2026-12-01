@@ -7,7 +7,14 @@
  * @module v2/simulations/coveredCallOpenPlan
  */
 
-import { type Address, type PublicClient, encodeFunctionData, erc20Abi, getAddress } from 'viem'
+import {
+  type Address,
+  type Hex,
+  type PublicClient,
+  encodeFunctionData,
+  erc20Abi,
+  getAddress,
+} from 'viem'
 
 import { UniswapV3PoolAbi } from '../../../abis/UniswapV3Pool'
 import { collateralTrackerV2Abi } from '../../../generated'
@@ -18,6 +25,7 @@ import {
   quoteExactInputSwap,
 } from '../../../uniswap/exactInputSwap'
 import { getAmountsForLiquidity } from '../../../uniswap/lpGreeks'
+import { stateViewAbi } from '../abis/stateView'
 import type { PanopticError } from '../errors'
 import { PanopticValidationError } from '../errors'
 import { sqrtPriceX96ToTick, tickLimits, tickToSqrtPriceX96 } from '../formatters/tick'
@@ -73,7 +81,10 @@ export interface CoveredCallOpenMarket {
   /** The Uniswap pool's exact price; a tick-derived price mis-sizes a prefixed swap. */
   sqrtPriceX96: bigint
   isV4: boolean
-  /** Swap fee in hundredths of a basis point. */
+  /**
+   * Fee a swap selling the asset pays, in hundredths of a basis point: on a V4 pool, the LP fee
+   * in slot0 and the protocol fee for that direction, which V4 charges on top of it.
+   */
   feePips: bigint
   /** Quote tokens the PanopticPool can front for the call's range. */
   idleQuote: bigint
@@ -389,7 +400,8 @@ export async function readCoveredCallOpenMarket(params: {
     getRiskParameters({ client, poolAddress, builderCode: params.builderCode, blockNumber }),
   ])
   const { isV4, fee } = pool.metadata
-  const [liquidities, sqrtPriceX96] = await Promise.all([
+  const stateView = isV4 ? getChainDeployment(Number(chainId))?.infrastructure.stateView : undefined
+  const [liquidities, slot0] = await Promise.all([
     getPoolLiquidities({
       client,
       poolAddress,
@@ -399,17 +411,33 @@ export async function readCoveredCallOpenMarket(params: {
       nTicks: params.slippageBps / pool.tickSpacing + 2n,
       blockNumber,
     }),
-    isV4
-      ? pool.sqrtPriceX96
-      : client
+    // The pool's own price, not one derived from the tick, and on V4 the fees slot0 holds.
+    isV4 && stateView !== undefined
+      ? client
           .readContract({
-            address: getAddress(pool.metadata.underlyingPoolId),
-            abi: UniswapV3PoolAbi,
-            functionName: 'slot0',
+            address: stateView,
+            abi: stateViewAbi,
+            functionName: 'getSlot0',
+            args: [pool.metadata.underlyingPoolId as Hex],
             blockNumber,
           })
-          .then(([price]) => price),
+          .then(([price, , protocolFee, lpFee]) => ({
+            sqrtPriceX96: price,
+            feePips: getV4SwapFee(BigInt(protocolFee), BigInt(lpFee), params.assetIdx === 0n),
+          }))
+      : isV4
+        ? { sqrtPriceX96: pool.sqrtPriceX96, feePips: fee }
+        : client
+            .readContract({
+              address: getAddress(pool.metadata.underlyingPoolId),
+              abi: UniswapV3PoolAbi,
+              functionName: 'slot0',
+              blockNumber,
+            })
+            // A V3 protocol fee is a share of the LP fee: the swapper pays the fee tier.
+            .then(([price]) => ({ sqrtPriceX96: price, feePips: fee })),
   ])
+  const { sqrtPriceX96, feePips } = slot0
   const quoteTracker = params.assetIdx === 0n ? pool.collateralTracker1 : pool.collateralTracker0
   const assetTracker = params.assetIdx === 0n ? pool.collateralTracker0 : pool.collateralTracker1
   // Each tracker starts with one virtual asset it can never pay out.
@@ -420,13 +448,23 @@ export async function readCoveredCallOpenMarket(params: {
     currentTick: pool.currentTick,
     sqrtPriceX96,
     isV4,
-    feePips: fee,
+    feePips,
     idleQuote: idleQuote > 0n ? idleQuote : 0n,
     profile: { ticks: liquidities.ticks, liquidity: liquidities.liquidityNets },
     mintBuffer: risk.mintBuffer,
     commissionBps: risk.commissionRate,
   }
   return { market, assetTracker, quoteTracker, blockNumber }
+}
+
+/**
+ * The fee a Uniswap V4 swap pays, in pips: the protocol fee for its direction (12 bits each in
+ * `protocolFee`, zero-for-one in the low bits) on top of the LP fee, as `ProtocolFeeLibrary`
+ * computes it.
+ */
+export function getV4SwapFee(protocolFee: bigint, lpFee: bigint, zeroForOne: boolean): bigint {
+  const directional = zeroForOne ? protocolFee & 0xfffn : (protocolFee >> 12n) & 0xfffn
+  return directional + lpFee - (directional * lpFee) / 1_000_000n
 }
 
 export interface PlanAssetOnlyCoveredCallOpenParams extends CoveredCallOpenRequest {
