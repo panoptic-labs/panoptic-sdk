@@ -8,7 +8,12 @@
  */
 
 import type { Address, PublicClient } from 'viem'
-import { encodeFunctionData } from 'viem'
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  encodeFunctionData,
+  ExecutionRevertedError,
+} from 'viem'
 
 import { collateralTrackerV2Abi, panopticPoolV2Abi } from '../../../generated'
 import { panopticQueryAbi } from '../abis/panopticQuery'
@@ -1442,14 +1447,37 @@ export async function getMaxWithdrawable(
   const _meta = await getBlockMeta({ client })
 
   if (totalAssets <= 0n || positionIdList.length === 0) {
-    // No positions: use the standard maxWithdraw
-    const maxWithdraw = await client.readContract({
-      address: collateralTrackerAddress,
-      abi: collateralTrackerV2Abi,
-      functionName: 'maxWithdraw',
-      args: [account],
-    })
-    return { maxWithdrawable: maxWithdraw, _meta }
+    // No positions: the standard maxWithdraw, less the interest withdraw charges first.
+    const [maxWithdraw, owed] = await Promise.all([
+      client.readContract({
+        address: collateralTrackerAddress,
+        abi: collateralTrackerV2Abi,
+        functionName: 'maxWithdraw',
+        args: [account],
+      }),
+      readOwedInterest(client, collateralTrackerAddress, account),
+    ])
+    if (owed === 0n || maxWithdraw === 0n) return { maxWithdrawable: maxWithdraw, _meta }
+    const candidate = maxWithdraw > owed ? maxWithdraw - owed : 0n
+    const simulate = (assets: bigint) =>
+      simulateStandardWithdraw({ client, collateralTrackerAddress, account, assets })
+    // Only a contract revert lowers the amount; a failed RPC call proves nothing about it.
+    if (candidate === 0n || (await simulate(candidate)) !== 'reverted') {
+      return { maxWithdrawable: candidate, _meta }
+    }
+    // Burning the interest's shares usually rounds the balance down by one more unit at most.
+    if ((await simulate(candidate - 1n)) !== 'reverted') {
+      return { maxWithdrawable: candidate - 1n, _meta }
+    }
+    const precisionDivisor = BigInt(Math.floor(100 / precisionPct))
+    let low = 0n
+    let high = candidate - 1n
+    while (high - low > 1n && high - low > low / precisionDivisor) {
+      const mid = low + (high - low) / 2n
+      if ((await simulate(mid)) === 'ok') low = mid
+      else high = mid
+    }
+    return { maxWithdrawable: low, _meta }
   }
 
   if (
@@ -1508,10 +1536,12 @@ export interface GetMaxRedeemParams {
 /**
  * Read the maximum number of shares an account can redeem from a CollateralTracker.
  *
- * This is the ERC4626 `maxRedeem(owner)`, i.e. `min(availableShares, balanceOf(owner))`,
- * and returns 0 when the account has open positions (legs). Redeeming exactly this many
+ * This is the ERC4626 `maxRedeem(owner)`, i.e. `min(availableShares, balanceOf(owner))`, less
+ * the shares that settling the account's `owedInterest` burns first (rounded up); it is 0 when
+ * the account has open positions (legs). With no interest owed, redeeming exactly this many
  * shares burns the account's full (available) share balance, so a MAX withdraw leaves no
- * rounding dust — unlike an assets-based `withdraw`, which round-trips shares↔assets.
+ * rounding dust — unlike an assets-based `withdraw`, which round-trips shares↔assets. With
+ * interest owed, up to one share's rounding can stay behind.
  *
  * @param params - The parameters
  * @returns Maximum redeemable shares with block metadata
@@ -1523,7 +1553,7 @@ export async function getMaxRedeem(
 
   const targetBlockNumber = blockNumber ?? (await client.getBlockNumber())
 
-  const [maxRedeem, _meta] = await Promise.all([
+  const [maxRedeem, owed, _meta] = await Promise.all([
     client.readContract({
       address: collateralTrackerAddress,
       abi: collateralTrackerV2Abi,
@@ -1531,10 +1561,72 @@ export async function getMaxRedeem(
       args: [account],
       blockNumber: targetBlockNumber,
     }),
+    readOwedInterest(client, collateralTrackerAddress, account, targetBlockNumber),
     getBlockMeta({ client, blockNumber: targetBlockNumber }),
   ])
+  if (owed === 0n || maxRedeem === 0n) return { maxRedeem, _meta }
 
-  return { maxRedeem, _meta }
+  // redeem burns the owed interest's shares before checking maxRedeem; previewWithdraw rounds
+  // those shares up, so what is left always passes.
+  const interestShares = await client.readContract({
+    address: collateralTrackerAddress,
+    abi: collateralTrackerV2Abi,
+    functionName: 'previewWithdraw',
+    args: [owed],
+    blockNumber: targetBlockNumber,
+  })
+  return { maxRedeem: maxRedeem > interestShares ? maxRedeem - interestShares : 0n, _meta }
+}
+
+/**
+ * Interest the account owes the tracker. Every withdraw and redeem settles it first, by burning
+ * the account's shares, before checking the requested amount against what is left; it can stay
+ * at a rounded-up unit after every position is closed.
+ */
+function readOwedInterest(
+  client: PublicClient,
+  collateralTrackerAddress: Address,
+  account: Address,
+  blockNumber?: bigint,
+): Promise<bigint> {
+  return client.readContract({
+    address: collateralTrackerAddress,
+    abi: collateralTrackerV2Abi,
+    functionName: 'owedInterest',
+    args: [account],
+    blockNumber,
+  })
+}
+
+/**
+ * Simulates the standard (no positions) ERC-4626 withdraw of `assets`: 'reverted' only when the
+ * contract reverts, 'unknown' when the call failed for another reason (RPC, gas, funding).
+ */
+async function simulateStandardWithdraw(params: {
+  client: PublicClient
+  collateralTrackerAddress: Address
+  account: Address
+  assets: bigint
+}): Promise<'ok' | 'reverted' | 'unknown'> {
+  const { client, collateralTrackerAddress, account, assets } = params
+  try {
+    await client.estimateContractGas({
+      address: collateralTrackerAddress,
+      abi: collateralTrackerV2Abi,
+      functionName: 'withdraw',
+      args: [assets, account, account],
+      account,
+    })
+    return 'ok'
+  } catch (error) {
+    const reverted =
+      error instanceof BaseError &&
+      error.walk(
+        (cause) =>
+          cause instanceof ContractFunctionRevertedError || cause instanceof ExecutionRevertedError,
+      ) !== null
+    return reverted ? 'reverted' : 'unknown'
+  }
 }
 
 /**

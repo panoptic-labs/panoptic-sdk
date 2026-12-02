@@ -16,7 +16,10 @@ function clientWithLimit(limit: bigint) {
     getBlockNumber: vi.fn().mockResolvedValue(block.number),
     getBlock: vi.fn().mockResolvedValue(block),
     estimateContractGas,
-    readContract: vi.fn().mockResolvedValue(limit),
+    // maxWithdraw is the limit; no interest is owed unless a test says otherwise.
+    readContract: vi.fn(async ({ functionName }: { functionName: string }) =>
+      functionName === 'owedInterest' ? 0n : limit,
+    ),
   } as unknown as PublicClient
   return { client, estimateContractGas }
 }

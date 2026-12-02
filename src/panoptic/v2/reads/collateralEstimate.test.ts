@@ -4,7 +4,7 @@
  */
 
 import type { PublicClient } from 'viem'
-import { encodeFunctionResult } from 'viem'
+import { encodeFunctionResult, ExecutionRevertedError } from 'viem'
 import { describe, expect, it, vi } from 'vitest'
 
 import { NotEnoughTokensError, PanopticError } from '../errors'
@@ -16,6 +16,7 @@ import {
   estimateCollateralRequired,
   getMaxPositionSize,
   getMaxRedeem,
+  getMaxWithdrawable,
   getRequiredCreditForITM,
 } from './collateralEstimate'
 
@@ -1026,9 +1027,22 @@ describe('Collateral Estimation with PanopticQuery', () => {
   describe('getMaxRedeem', () => {
     const COLLATERAL_TRACKER = '0x4444444444444444444444444444444444444444' as const
 
+    /** Answers each tracker read by function name. */
+    const mockReads = (client: PublicClient, values: Record<string, bigint | Error>) =>
+      vi.mocked(client.readContract).mockImplementation((async ({
+        functionName,
+      }: {
+        functionName: string
+      }) => {
+        const value = values[functionName]
+        if (value instanceof Error) throw value
+        if (value === undefined) throw new Error(`unexpected read ${functionName}`)
+        return value
+      }) as never)
+
     it('reads maxRedeem(account) on the tracker and returns it with block metadata', async () => {
       const client = createMockClient()
-      vi.mocked(client.readContract).mockResolvedValueOnce(123456789n)
+      mockReads(client, { maxRedeem: 123456789n, owedInterest: 0n })
 
       const result = await getMaxRedeem({
         client,
@@ -1049,7 +1063,7 @@ describe('Collateral Estimation with PanopticQuery', () => {
 
     it('returns 0 shares when the account has open positions (contract returns 0)', async () => {
       const client = createMockClient()
-      vi.mocked(client.readContract).mockResolvedValueOnce(0n)
+      mockReads(client, { maxRedeem: 0n, owedInterest: 0n })
 
       const result = await getMaxRedeem({
         client,
@@ -1060,9 +1074,27 @@ describe('Collateral Estimation with PanopticQuery', () => {
       expect(result.maxRedeem).toBe(0n)
     })
 
+    it('leaves out the shares that settling owed interest burns first', async () => {
+      // Mainnet SOL tracker, account with 1 unit of interest owed after closing its covered call.
+      const client = createMockClient()
+      mockReads(client, {
+        maxRedeem: 1_608_389_305n,
+        owedInterest: 1n,
+        previewWithdraw: 997_895n,
+      })
+
+      const result = await getMaxRedeem({
+        client,
+        collateralTrackerAddress: COLLATERAL_TRACKER,
+        account: ACCOUNT_ADDRESS,
+      })
+
+      expect(result.maxRedeem).toBe(1_608_389_305n - 997_895n)
+    })
+
     it('propagates an RPC failure from readContract', async () => {
       const client = createMockClient()
-      vi.mocked(client.readContract).mockRejectedValueOnce(new Error('RPC request failed'))
+      mockReads(client, { maxRedeem: new Error('RPC request failed'), owedInterest: 0n })
 
       await expect(
         getMaxRedeem({
@@ -1071,6 +1103,85 @@ describe('Collateral Estimation with PanopticQuery', () => {
           account: ACCOUNT_ADDRESS,
         }),
       ).rejects.toThrow('RPC request failed')
+    })
+  })
+
+  describe('getMaxWithdrawable without positions', () => {
+    const COLLATERAL_TRACKER = '0x4444444444444444444444444444444444444444' as const
+    const read = (values: Record<string, bigint>) =>
+      (async ({ functionName }: { functionName: string }) => values[functionName]) as never
+    const params = (client: PublicClient) => ({
+      client,
+      collateralTrackerAddress: COLLATERAL_TRACKER,
+      account: ACCOUNT_ADDRESS,
+      positionIdList: [],
+      totalAssets: 1611n,
+    })
+
+    it('returns maxWithdraw when no interest is owed', async () => {
+      const client = createMockClient()
+      vi.mocked(client.readContract).mockImplementation(
+        read({ maxWithdraw: 1611n, owedInterest: 0n }),
+      )
+
+      expect((await getMaxWithdrawable(params(client))).maxWithdrawable).toBe(1611n)
+    })
+
+    it('takes the owed interest off maxWithdraw when that amount simulates', async () => {
+      // withdraw(1611) reverted on mainnet: settling 1 unit of interest left 1610 withdrawable.
+      const client = createMockClient()
+      vi.mocked(client.readContract).mockImplementation(
+        read({ maxWithdraw: 1611n, owedInterest: 1n }),
+      )
+      ;(client as unknown as { estimateContractGas: unknown }).estimateContractGas = vi
+        .fn()
+        .mockResolvedValue(50_000n)
+
+      expect((await getMaxWithdrawable(params(client))).maxWithdrawable).toBe(1610n)
+    })
+
+    it('drops one more unit when burning the interest rounds the balance down', async () => {
+      const client = createMockClient()
+      vi.mocked(client.readContract).mockImplementation(
+        read({ maxWithdraw: 1611n, owedInterest: 1n }),
+      )
+      const estimate = vi.fn(async ({ args }: { args: readonly [bigint, ...unknown[]] }) => {
+        if (args[0] > 1609n) throw new ExecutionRevertedError({ message: 'execution reverted' })
+        return 50_000n
+      })
+      ;(client as unknown as { estimateContractGas: unknown }).estimateContractGas = estimate
+
+      expect((await getMaxWithdrawable(params(client))).maxWithdrawable).toBe(1609n)
+      expect(estimate).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the amount when the simulation fails for a reason other than a revert', async () => {
+      const client = createMockClient()
+      vi.mocked(client.readContract).mockImplementation(
+        read({ maxWithdraw: 1611n, owedInterest: 1n }),
+      )
+      ;(client as unknown as { estimateContractGas: unknown }).estimateContractGas = vi
+        .fn()
+        .mockRejectedValue(new Error('fetch failed'))
+
+      expect((await getMaxWithdrawable(params(client))).maxWithdrawable).toBe(1610n)
+    })
+
+    it('searches for an amount that simulates when the two nearest both revert', async () => {
+      const client = createMockClient()
+      vi.mocked(client.readContract).mockImplementation(
+        read({ maxWithdraw: 1611n, owedInterest: 1n }),
+      )
+      ;(client as unknown as { estimateContractGas: unknown }).estimateContractGas = vi.fn(
+        async ({ args }: { args: readonly [bigint, ...unknown[]] }) => {
+          if (args[0] > 1500n) throw new ExecutionRevertedError({ message: 'execution reverted' })
+          return 50_000n
+        },
+      )
+
+      const { maxWithdrawable } = await getMaxWithdrawable(params(client))
+      expect(maxWithdrawable).toBeLessThanOrEqual(1500n)
+      expect(maxWithdrawable).toBeGreaterThan(1485n)
     })
   })
 })
