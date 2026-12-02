@@ -543,7 +543,7 @@ describe('planCoveredCallClose', () => {
     )
     const close = await plan(600n, 'quote', [CALL, OTHER_CALL])
     if (!close.available) throw new Error(close.reason)
-    expect(close.settledTo).toBe('native')
+    expect(close.settledTo).toBe('quote')
     expect(close.swept).toBeUndefined()
     expect(close.dispatch.finalPositionIdList).toEqual([OTHER_CALL])
   })
@@ -665,13 +665,13 @@ describe('planCoveredCallClose', () => {
     expect(simulateDispatch).not.toHaveBeenCalled()
   })
 
-  it('closes natively when the shrink leaves nothing to sweep', async () => {
+  it('closes without a sweep when the shrink leaves nothing to sell', async () => {
     vi.mocked(simulateDispatch)
       .mockResolvedValueOnce(result(burnAbove))
       .mockResolvedValueOnce(failure(new NotEnoughTokensError(TRACKER, 30n * 10n ** 18n - 1n, 0n)))
     const close = await plan(600n)
     if (!close.available) throw new Error(close.reason)
-    expect(close.settledTo).toBe('native')
+    expect(close.settledTo).toBe('quote')
     expect(close.swept).toBeUndefined()
     expect(close.expected.tokenFlow).toBe(burnAbove)
     expect(simulateDispatch).toHaveBeenCalledTimes(2)

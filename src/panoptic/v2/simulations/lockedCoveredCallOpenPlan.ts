@@ -56,6 +56,8 @@ const SOLVENCY_MARGIN_BPS = 15n
 const PRICE_CUSHION_TICKS = 2n
 /** Raw units covering Uniswap's rounded-up mint and the tracker's share conversions. */
 const SETTLEMENT_ROUNDING = 8n
+/** The credit a swap-at-mint opening funded by an asset top-up locks: the least the encoding allows. */
+const MIN_TOP_UP_CREDIT = 1n
 /**
  * Sizes tried between the buffered call and the whole lock when the whole lock is refused,
  * evenly spaced from the buffered call up. The plan is the largest that opens, not a search.
@@ -99,6 +101,14 @@ export interface LockedCoveredCallOpenRequest {
   reservedQuote?: (call: LockedCoveredCallAmendment) => bigint
   /** Rewrites the drafted dispatch before it is verified, to add the caller's own legs. */
   amendDispatch?: (dispatch: DispatchIntent, call: LockedCoveredCallAmendment) => DispatchIntent
+  /**
+   * Lets the mint's own swap fund a call whose range leaves too little surplus to pay the
+   * swap's cost: the account brings that cost in the asset (`assetTopUp` on the draft), on
+   * top of the lock, instead of the call falling back to a swap ahead of the mint. `held` is
+   * asset the account already holds beyond the lock, used first; `wallet` is the most it may
+   * deposit beyond the lock, with the deposit's approval and native flags.
+   */
+  assetTopUp?: { held: bigint; wallet: bigint; approves?: boolean; isNative?: boolean }
 }
 
 /** Quote tokens an opening takes from the account, by what they pay for. */
@@ -136,6 +146,12 @@ export interface LockedCoveredCallOpenDraft {
    * the range's share at a price lowered by the cushion), plus the asset commission.
    */
   assetRequired?: bigint
+  /**
+   * Swap-at-mint with a top-up only: asset the account brings beyond the lock, which the
+   * mint's swap may spend. It covers the swap's cost the credit cannot, and a price fall
+   * before the mint; what the mint does not spend stays in the account.
+   */
+  assetTopUp?: bigint
   /** The asset sold to fund the call, ahead of the mint or inside it; zero for two-sided. */
   swap: { amountIn: bigint; amountOut: bigint; tickAfter: bigint }
   /** Quote tokens the opening takes from the account. */
@@ -231,6 +247,7 @@ export function draftLockedCoveredCallOpen(
       funding: LockedCoveredCallFunding
       dispatch: DispatchIntent
       assetRequired?: bigint
+      assetTopUp?: bigint
       /**
        * Costs paid in the asset, valued in the quote: spent by the opening, like the swap's
        * cost, but neither paid from the quote nor taken from the credit.
@@ -263,6 +280,7 @@ export function draftLockedCoveredCallOpen(
       upfrontQuote: upfront.upfrontQuote,
       funding: drafted.funding,
       ...(drafted.assetRequired !== undefined && { assetRequired: drafted.assetRequired }),
+      ...(drafted.assetTopUp !== undefined && { assetTopUp: drafted.assetTopUp }),
       dispatch: request.amendDispatch?.(drafted.dispatch, amendment) ?? drafted.dispatch,
       swap: drafted.swap,
       absorbed,
@@ -294,8 +312,12 @@ export function draftLockedCoveredCallOpen(
     const freed = positionSize - spot.asset
     const cushion =
       inQuote(freed) - convertToTokenIndex(freed, assetIdx, quoteIdx, lowered) + SETTLEMENT_ROUNDING
-    const maxCreditNotional = bought.amountOut - spot.quote - cushion
-    if (maxCreditNotional <= 0n) return undefined
+    const surplus = bought.amountOut - spot.quote - cushion
+    // Where the surplus cannot pay the swap's cost, the account may bring that cost in the
+    // asset: the credit is then the smallest there is, and the swap sells past the budget.
+    const topUp = request.assetTopUp
+    if (surplus <= 0n && topUp === undefined) return undefined
+    const maxCreditNotional = surplus > 0n ? surplus : MIN_TOP_UP_CREDIT
     let upfront: ReturnType<typeof buildUpfrontCoveredCallTokenId>
     try {
       upfront = buildUpfrontCoveredCallTokenId({
@@ -315,17 +337,41 @@ export function draftLockedCoveredCallOpen(
     }
     // The mint's own swap: the least asset that buys the range's quote and the credit.
     const wanted = spot.quote + upfront.upfrontQuote + SETTLEMENT_ROUNDING
-    const amountIn = findMinimumSwapInput(budget, (input) => swap(input).amountOut >= wanted)
+    const amountIn = findMinimumSwapInput(surplus > 0n ? budget : positionSize, (input) => {
+      const quoted = swap(input)
+      return quoted.amountInRemaining === 0n && quoted.amountOut >= wanted
+    })
     if (amountIn === undefined) return undefined
     const sold = swap(amountIn)
     const tickAfter = floorTick(sold.sqrtPriceX96After)
     if (tickAfter < limits.low || tickAfter > limits.high) return undefined
+    // What the swap sells past the budget, and against a price fall the cushion's worth more
+    // (the credit no longer gives it up): both brought by the account in the asset.
+    const overspent = amountIn > budget ? amountIn - budget : 0n
+    const assetTopUp =
+      surplus > 0n
+        ? undefined
+        : overspent +
+          convertToTokenIndex(cushion, quoteIdx, assetIdx, lowered) +
+          SETTLEMENT_ROUNDING
+    // Only what the mint spends must be there: the cushion is deposited where the wallet can,
+    // and a quote made once the top-up is held does not ask for its cushion a second time.
+    if (
+      assetTopUp !== undefined &&
+      topUp !== undefined &&
+      overspent + SETTLEMENT_ROUNDING > topUp.held + topUp.wallet
+    )
+      return undefined
     const creditCommission = divCeil(upfront.upfrontQuote * commissionBps, BPS)
     const swapCost = inQuote(amountIn) > sold.amountOut ? inQuote(amountIn) - sold.amountOut : 0n
+    // The top-up's part of the swap's cost is paid in the asset now, not taken from the credit.
+    const paidInAsset = inQuote(overspent)
+    const absorbed = swapCost + inQuote(callCommission)
     return finish(upfront, {
       funding: 'swap-at-mint',
       dispatch: mintOf(upfront.tokenId, true),
       swap: { amountIn, amountOut: sold.amountOut, tickAfter },
+      ...(assetTopUp !== undefined && { assetTopUp, paidInAsset }),
       // The account pays the credit's commission; the mint's swap settles everything else.
       costs: {
         swap: 0n,
@@ -333,7 +379,7 @@ export function draftLockedCoveredCallOpen(
         cushion: 0n,
         range: 0n,
       },
-      absorbed: swapCost + inQuote(callCommission),
+      absorbed: absorbed > paidInAsset ? absorbed - paidInAsset : 0n,
     })
   }
   // Two-sided: the mint runs without a swap. It takes the range's quote and the credit from
@@ -557,7 +603,10 @@ export type LockedCoveredCallOpenPlan =
       gasEstimate: bigint
       /** Gas the pending approvals and deposits use, in the order they are sent. */
       pendingDepositGas?: bigint[]
-      /** Two-sided funding: the asset to deposit before the mint, at most the pending deposit. */
+      /**
+       * Two-sided funding: the asset to deposit before the mint, at most the pending deposit.
+       * Swap-at-mint with a top-up: the pending deposit plus the top-up the account lacks.
+       */
       assetToDeposit?: bigint
       /** With a liquidation guard: the account's liquidation prices before and after the mint. */
       liquidation?: {
@@ -706,10 +755,38 @@ export async function planLockedCoveredCallOpen(
 
   const pendingAsset = params.pendingDeposits?.asset
   const assetHeld = params.assetHeld ?? lockAmount - (pendingAsset?.assets ?? 0n)
-  /** The asset deposit a draft makes: two-sided drafts deposit only what their range takes. */
+  /**
+   * The asset deposit a draft makes: two-sided drafts deposit only what their range takes,
+   * and a swap-at-mint draft with a top-up deposits the lock's shortfall plus the part of the
+   * top-up the account does not already hold.
+   */
   const assetDepositFor = (
     draft: LockedCoveredCallOpenDraft,
+    /**
+     * The whole lock's draft. A smaller call's top-up is deposited at least as large as the
+     * whole lock's, so the quote made once the deposits land, which drafts the whole lock
+     * first, finds its top-up held.
+     */
+    whole?: LockedCoveredCallOpenDraft,
   ): PendingCollateralDeposit | undefined => {
+    if (draft.assetTopUp !== undefined) {
+      const topUp = params.assetTopUp
+      const held = topUp?.held ?? 0n
+      const target =
+        whole?.assetTopUp !== undefined && whole.assetTopUp > draft.assetTopUp
+          ? whole.assetTopUp
+          : draft.assetTopUp
+      const wanted = target > held ? target - held : 0n
+      // The wallet brings what it can: what the mint spends always fits (see the draft).
+      const room = topUp?.wallet ?? wanted
+      const fromWallet = wanted < room ? wanted : room
+      if (fromWallet === 0n) return pendingAsset
+      return {
+        assets: (pendingAsset?.assets ?? 0n) + fromWallet,
+        approves: pendingAsset?.approves ?? topUp?.approves,
+        isNative: pendingAsset?.isNative ?? topUp?.isNative,
+      }
+    }
     if (pendingAsset === undefined || draft.assetRequired === undefined) return pendingAsset
     const wanted = draft.assetRequired > assetHeld ? draft.assetRequired - assetHeld : 0n
     return { ...pendingAsset, assets: wanted < pendingAsset.assets ? wanted : pendingAsset.assets }
@@ -785,7 +862,7 @@ export async function planLockedCoveredCallOpen(
           ]
     const precedingCallsFor = (draft: LockedCoveredCallOpenDraft) => {
       const calls = [
-        ...depositCalls(assetTracker, assetDepositFor(draft)),
+        ...depositCalls(assetTracker, assetDepositFor(draft, whole)),
         ...depositCalls(quoteTracker, params.pendingDeposits?.quote),
       ]
       return calls.length > 0 ? calls : undefined
@@ -821,7 +898,8 @@ export async function planLockedCoveredCallOpen(
       // already owe is settled by any mint; paying it is not the opening taking the lock.
       const interestOwed = (assetFirst ? tokenFlow.interestOwed0 : tokenFlow.interestOwed1) ?? 0n
       const assetTaken = -(assetFirst ? tokenFlow.delta0 : tokenFlow.delta1) - interestOwed
-      if (assetTaken > SETTLEMENT_ROUNDING)
+      // A top-up is brought for the mint to spend: only asset beyond it comes from the lock.
+      if (assetTaken > (draft.assetTopUp ?? 0n) + SETTLEMENT_ROUNDING)
         return {
           available: false,
           reason: 'simulation-failed',
@@ -839,8 +917,8 @@ export async function planLockedCoveredCallOpen(
         simulations,
         gasEstimate: result.gasEstimate,
         ...(result.precedingGasUsed ? { pendingDepositGas: result.precedingGasUsed } : {}),
-        ...(draft.assetRequired !== undefined && {
-          assetToDeposit: assetDepositFor(draft)?.assets ?? 0n,
+        ...((draft.assetRequired !== undefined || draft.assetTopUp !== undefined) && {
+          assetToDeposit: assetDepositFor(draft, whole)?.assets ?? 0n,
         }),
         ...(() => {
           const after = guard && liquidationBefore ? liquidationAfter(result) : undefined

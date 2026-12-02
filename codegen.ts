@@ -3,14 +3,15 @@ import type { CodegenConfig } from '@graphql-codegen/cli'
 import {
   CHAIN_DEPLOYMENTS,
   isSupportedChain,
+  MAINNET_CHAIN_ID,
   requireChainDeployment,
-  SEPOLIA_CHAIN_ID,
 } from './src/hypoVault/chainDeployments'
 
 function resolveCodegenChainId(envValue: string | undefined): number {
   const trimmed = envValue?.trim() ?? ''
+  // Mainnet by default: the Sepolia hypovault subgraph was deleted.
   if (trimmed.length === 0) {
-    return SEPOLIA_CHAIN_ID
+    return MAINNET_CHAIN_ID
   }
 
   const parsed = Number(trimmed)

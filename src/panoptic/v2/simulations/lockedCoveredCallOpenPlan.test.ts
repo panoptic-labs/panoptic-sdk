@@ -418,6 +418,71 @@ describe('draftLockedCoveredCallOpen, funded by the mint’s own swap', () => {
   })
 })
 
+describe('draftLockedCoveredCallOpen, the mint’s own swap with an asset top-up', () => {
+  // A pool whose fee eats more than the surplus the range leaves for the credit.
+  const COSTLY = { ...MARKET, idleQuote: 10n ** 12n, feePips: 100_000n }
+  const ROOM = { held: 0n, wallet: LOCK }
+  /** The asset the call's range holds at the market's price. */
+  const spotAssetOf = (market: CoveredCallOpenMarket, request: LockedCoveredCallOpenRequest) => {
+    const range = getLegLiquidityRange(
+      { asset: request.assetIdx, optionRatio: 1n, strike: request.strike, width: request.width },
+      LOCK,
+      market.tickSpacing,
+    )
+    const held = getAmountsForLiquidity(
+      market.sqrtPriceX96,
+      range.sqrtLower,
+      range.sqrtUpper,
+      range.liquidity,
+    )
+    return request.assetIdx === 0n ? held.amount0 : held.amount1
+  }
+
+  it('falls back to a swap ahead of the mint where the account brings no top-up', () => {
+    expect(drafted(COSTLY, REQUEST, LOCK).funding).toBe('prefixed-swap')
+  })
+
+  it('keeps the mint’s swap, with the least credit, and asks for the swap’s cost in the asset', () => {
+    const draft = drafted(COSTLY, { ...REQUEST, assetTopUp: ROOM }, LOCK)
+    expect(draft.funding).toBe('swap-at-mint')
+    expect(draft.upfrontQuote).toBe(1n)
+    const topUp = draft.assetTopUp ?? 0n
+    expect(topUp).toBeGreaterThan(0n)
+    // The swap sells past what the range frees by no more than the top-up: the lock stays whole.
+    const freed = LOCK - spotAssetOf(COSTLY, REQUEST)
+    expect(draft.swap.amountIn).toBeGreaterThan(freed)
+    expect(draft.swap.amountIn - freed).toBeLessThan(topUp)
+    // Nothing is asked in the quote token but the credit's commission.
+    expect(draft.quote.cushion).toBe(0n)
+    expect(draft.quote.swap).toBe(0n)
+  })
+
+  it('swaps ahead of the mint where the top-up is more than the account can bring', () => {
+    const draft = drafted(COSTLY, { ...REQUEST, assetTopUp: { held: 0n, wallet: 1n } }, LOCK)
+    expect(draft.funding).toBe('prefixed-swap')
+    expect(draft.assetTopUp).toBeUndefined()
+  })
+
+  it('keeps the mint’s swap once the top-up is held, without asking for its cushion again', () => {
+    const first = drafted(COSTLY, { ...REQUEST, assetTopUp: ROOM }, LOCK)
+    const freed = LOCK - spotAssetOf(COSTLY, REQUEST)
+    // Held: just what the mint spends past the budget, none of the cushion; the wallet adds nothing.
+    const spent = first.swap.amountIn - (freed - commission(LOCK) - 8n) + 8n
+    expect(spent).toBeLessThan(first.assetTopUp ?? 0n)
+    const again = drafted(COSTLY, { ...REQUEST, assetTopUp: { held: spent, wallet: 0n } }, LOCK)
+    expect(again.funding).toBe('swap-at-mint')
+    const short = { held: spent - 2n, wallet: 0n }
+    expect(drafted(COSTLY, { ...REQUEST, assetTopUp: short }, LOCK).funding).toBe('prefixed-swap')
+  })
+
+  it('asks for no top-up where the surplus pays the swap', () => {
+    const cheap = { ...MARKET, idleQuote: 10n ** 12n }
+    const draft = drafted(cheap, { ...REQUEST, assetTopUp: ROOM }, LOCK)
+    expect(draft.funding).toBe('swap-at-mint')
+    expect(draft.assetTopUp).toBeUndefined()
+  })
+})
+
 describe('planLockedCoveredCallOpen', () => {
   const POOL = '0x0000000000000000000000000000000000000030' as const
   const QUOTE_TOKEN = '0x0000000000000000000000000000000000000011' as const
@@ -651,6 +716,86 @@ describe('planLockedCoveredCallOpen', () => {
     expect(result.pendingDepositGas).toEqual([46n, 90n, 91n])
     const calls = vi.mocked(simulateDispatch).mock.calls[0][0].precedingCalls
     expect(calls?.map((call) => call.to)).toEqual([ASSET_TOKEN, ASSET_TRACKER, QUOTE_TRACKER])
+  })
+
+  describe('with the mint’s own swap and an asset top-up', () => {
+    // A pool that fronts the range but whose fee eats the surplus the credit would take.
+    const costlyPool = async () => {
+      const pool = await getPool({} as never)
+      vi.mocked(getPool).mockResolvedValue({
+        ...pool,
+        collateralTracker1: { ...pool.collateralTracker1, totalAssets: 10n ** 12n },
+        metadata: { ...pool.metadata, fee: 100_000n },
+      } as Awaited<ReturnType<typeof getPool>>)
+    }
+    const depositedAsset = () => {
+      const call = vi
+        .mocked(simulateDispatch)
+        .mock.calls[0][0].precedingCalls?.find((item) => item.to === ASSET_TRACKER)
+      if (call === undefined) return 0n
+      const { args } = decodeFunctionData({ abi: collateralTrackerV2Abi, data: call.data })
+      return args[0] as bigint
+    }
+    const topUpPlan = (held = 0n) =>
+      plan({
+        funding: 'swap-at-mint',
+        quoteAvailable: QUOTE_HELD,
+        assetTopUp: { held, wallet: LOCK, approves: true },
+      })
+
+    it('deposits the top-up the account lacks, and lets the mint spend no more than it', async () => {
+      await costlyPool()
+      vi.mocked(simulateDispatch).mockImplementation(async () => success)
+      const drafted = await topUpPlan()
+      if (!drafted.available) throw new Error(drafted.reason)
+      const topUp = drafted.assetTopUp ?? 0n
+      expect(topUp).toBeGreaterThan(0n)
+      expect(drafted.assetToDeposit).toBe(topUp)
+      expect(depositedAsset()).toBe(topUp)
+      const [low, high] = vi.mocked(simulateDispatch).mock.calls[0][0].tickAndSpreadLimits[0]
+      expect(low).toBeGreaterThan(high)
+
+      vi.mocked(simulateDispatch).mockReset()
+      vi.mocked(simulateDispatch).mockResolvedValue({
+        ...success,
+        tokenFlow: { ...FLOW, delta0: -topUp },
+      })
+      expect((await topUpPlan()).available).toBe(true)
+      vi.mocked(simulateDispatch).mockResolvedValue({
+        ...success,
+        tokenFlow: { ...FLOW, delta0: -topUp - 1_000n },
+      })
+      expect(await topUpPlan()).toEqual(
+        expect.objectContaining({ available: false, reason: 'simulation-failed' }),
+      )
+    })
+
+    it('deposits the whole lock’s top-up for a smaller call, so the quote after it opens', async () => {
+      await costlyPool()
+      // The whole lock is refused; the largest smaller call opens.
+      vi.mocked(simulateDispatch).mockImplementation(async (params) =>
+        params.positionSizes.at(-1) === LOCK ? insolvent : success,
+      )
+      const result = await topUpPlan()
+      if (!result.available) throw new Error(result.reason)
+      expect(result.sizing).toBe('reduced')
+      const whole = drafted(
+        { ...MARKET, idleQuote: 10n ** 12n - 1n, feePips: 100_000n },
+        { ...REQUEST, assetTopUp: { held: 0n, wallet: LOCK } },
+        LOCK,
+      )
+      expect(whole.assetTopUp).toBeGreaterThan(result.assetTopUp ?? 0n)
+      expect(result.assetToDeposit).toBe(whole.assetTopUp)
+    })
+
+    it('deposits nothing where the account already holds the top-up beyond the lock', async () => {
+      await costlyPool()
+      vi.mocked(simulateDispatch).mockResolvedValue(success)
+      const result = await topUpPlan(LOCK)
+      if (!result.available) throw new Error(result.reason)
+      expect(result.assetToDeposit).toBe(0n)
+      expect(vi.mocked(simulateDispatch).mock.calls[0][0].precedingCalls).toBeUndefined()
+    })
   })
 
   describe('with two-sided funding', () => {

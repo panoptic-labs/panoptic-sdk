@@ -346,43 +346,6 @@ export interface Block_Height {
   number_gte?: InputMaybe<Scalars['Int']['input']>;
 }
 
-/**  Keeps track of ETH/USD price using a configured Uniswap pool.  */
-export interface Bundle {
-  __typename?: 'Bundle';
-  /**  Price of ETH in USD.  */
-  ethPriceUSD: Scalars['BigDecimal']['output'];
-  /**  The ID of the Bundle singleton is always 1.  */
-  id: Scalars['ID']['output'];
-}
-
-export interface Bundle_Filter {
-  /** Filter for the block changed event. */
-  _change_block?: InputMaybe<BlockChangedFilter>;
-  and?: InputMaybe<Array<InputMaybe<Bundle_Filter>>>;
-  ethPriceUSD?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  ethPriceUSD_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  ethPriceUSD_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  id?: InputMaybe<Scalars['ID']['input']>;
-  id_gt?: InputMaybe<Scalars['ID']['input']>;
-  id_gte?: InputMaybe<Scalars['ID']['input']>;
-  id_in?: InputMaybe<Array<Scalars['ID']['input']>>;
-  id_lt?: InputMaybe<Scalars['ID']['input']>;
-  id_lte?: InputMaybe<Scalars['ID']['input']>;
-  id_not?: InputMaybe<Scalars['ID']['input']>;
-  id_not_in?: InputMaybe<Array<Scalars['ID']['input']>>;
-  or?: InputMaybe<Array<InputMaybe<Bundle_Filter>>>;
-}
-
-export enum Bundle_OrderBy {
-  EthPriceUsd = 'ethPriceUSD',
-  Id = 'id'
-}
-
 export interface DepositCancelled {
   __typename?: 'DepositCancelled';
   assets: Scalars['BigInt']['output'];
@@ -1286,7 +1249,7 @@ export interface HypoVaultFactory {
   createdAtBlock: Scalars['BigInt']['output'];
   createdAtTimestamp: Scalars['BigInt']['output'];
   id: Scalars['Bytes']['output'];
-  poolUniverseInitialized: Scalars['Boolean']['output'];
+  tokenUniverseInitialized: Scalars['Boolean']['output'];
   vaultCount: Scalars['BigInt']['output'];
 }
 
@@ -1321,10 +1284,10 @@ export interface HypoVaultFactory_Filter {
   id_not_contains?: InputMaybe<Scalars['Bytes']['input']>;
   id_not_in?: InputMaybe<Array<Scalars['Bytes']['input']>>;
   or?: InputMaybe<Array<InputMaybe<HypoVaultFactory_Filter>>>;
-  poolUniverseInitialized?: InputMaybe<Scalars['Boolean']['input']>;
-  poolUniverseInitialized_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
-  poolUniverseInitialized_not?: InputMaybe<Scalars['Boolean']['input']>;
-  poolUniverseInitialized_not_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
+  tokenUniverseInitialized?: InputMaybe<Scalars['Boolean']['input']>;
+  tokenUniverseInitialized_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
+  tokenUniverseInitialized_not?: InputMaybe<Scalars['Boolean']['input']>;
+  tokenUniverseInitialized_not_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
   vaultCount?: InputMaybe<Scalars['BigInt']['input']>;
   vaultCount_gt?: InputMaybe<Scalars['BigInt']['input']>;
   vaultCount_gte?: InputMaybe<Scalars['BigInt']['input']>;
@@ -1339,7 +1302,7 @@ export enum HypoVaultFactory_OrderBy {
   CreatedAtBlock = 'createdAtBlock',
   CreatedAtTimestamp = 'createdAtTimestamp',
   Id = 'id',
-  PoolUniverseInitialized = 'poolUniverseInitialized',
+  TokenUniverseInitialized = 'tokenUniverseInitialized',
   VaultCount = 'vaultCount'
 }
 
@@ -1585,11 +1548,9 @@ export enum HypoVault_OrderBy {
   TotalPerformanceFeesCollected = 'totalPerformanceFeesCollected',
   UnderlyingToken = 'underlyingToken',
   UnderlyingTokenDecimals = 'underlyingToken__decimals',
-  UnderlyingTokenDerivedEth = 'underlyingToken__derivedETH',
   UnderlyingTokenId = 'underlyingToken__id',
   UnderlyingTokenName = 'underlyingToken__name',
   UnderlyingTokenSymbol = 'underlyingToken__symbol',
-  UnderlyingTokenTotalSupply = 'underlyingToken__totalSupply',
   UpdatedAt = 'updatedAt',
   UpdatedAtBlock = 'updatedAtBlock',
   UserBalances = 'userBalances',
@@ -1852,202 +1813,6 @@ export enum OwnershipTransferred_OrderBy {
   TransactionHash = 'transactionHash'
 }
 
-/**  Underlying pool (e.g. Uniswap V3 Pool)  */
-export interface Pool {
-  __typename?: 'Pool';
-  /**  Fee amount  */
-  feeTier: Scalars['BigInt']['output'];
-  /**  Hook contract address  */
-  hooks?: Maybe<Scalars['Bytes']['output']>;
-  /**  Pool address for V3 pool, or for V4 pools, abi encoded hash of the pool key struct for the new pool.  */
-  id: Scalars['Bytes']['output'];
-  /**  If this is a V4Pool, will be true. If it's a V3Pool, will be false  */
-  isV4Pool?: Maybe<Scalars['Boolean']['output']>;
-  /**  In range liquidity  */
-  liquidity: Scalars['BigInt']['output'];
-  /**  Current price tracker  */
-  sqrtPrice: Scalars['BigInt']['output'];
-  /**  Current tick. May be null if pool has not been initialized.  */
-  tick?: Maybe<Scalars['BigInt']['output']>;
-  /**  Token0  */
-  token0: Token;
-  /**  Token0 per token1  */
-  token0Price: Scalars['BigDecimal']['output'];
-  /**  Token1  */
-  token1: Token;
-  /**  Token1 per token0  */
-  token1Price: Scalars['BigDecimal']['output'];
-  /**  Total token 0 across all ticks  */
-  totalValueLockedToken0: Scalars['BigDecimal']['output'];
-  /**  Total token 1 across all ticks  */
-  totalValueLockedToken1: Scalars['BigDecimal']['output'];
-}
-
-export interface Pool_Filter {
-  /** Filter for the block changed event. */
-  _change_block?: InputMaybe<BlockChangedFilter>;
-  and?: InputMaybe<Array<InputMaybe<Pool_Filter>>>;
-  feeTier?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_gt?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_gte?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  feeTier_lt?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_lte?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_not?: InputMaybe<Scalars['BigInt']['input']>;
-  feeTier_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  hooks?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_contains?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_gt?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_gte?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_in?: InputMaybe<Array<Scalars['Bytes']['input']>>;
-  hooks_lt?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_lte?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_not?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_not_contains?: InputMaybe<Scalars['Bytes']['input']>;
-  hooks_not_in?: InputMaybe<Array<Scalars['Bytes']['input']>>;
-  id?: InputMaybe<Scalars['Bytes']['input']>;
-  id_contains?: InputMaybe<Scalars['Bytes']['input']>;
-  id_gt?: InputMaybe<Scalars['Bytes']['input']>;
-  id_gte?: InputMaybe<Scalars['Bytes']['input']>;
-  id_in?: InputMaybe<Array<Scalars['Bytes']['input']>>;
-  id_lt?: InputMaybe<Scalars['Bytes']['input']>;
-  id_lte?: InputMaybe<Scalars['Bytes']['input']>;
-  id_not?: InputMaybe<Scalars['Bytes']['input']>;
-  id_not_contains?: InputMaybe<Scalars['Bytes']['input']>;
-  id_not_in?: InputMaybe<Array<Scalars['Bytes']['input']>>;
-  isV4Pool?: InputMaybe<Scalars['Boolean']['input']>;
-  isV4Pool_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
-  isV4Pool_not?: InputMaybe<Scalars['Boolean']['input']>;
-  isV4Pool_not_in?: InputMaybe<Array<Scalars['Boolean']['input']>>;
-  liquidity?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_gt?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_gte?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  liquidity_lt?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_lte?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_not?: InputMaybe<Scalars['BigInt']['input']>;
-  liquidity_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  or?: InputMaybe<Array<InputMaybe<Pool_Filter>>>;
-  sqrtPrice?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_gt?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_gte?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  sqrtPrice_lt?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_lte?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_not?: InputMaybe<Scalars['BigInt']['input']>;
-  sqrtPrice_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  tick?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_gt?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_gte?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  tick_lt?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_lte?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_not?: InputMaybe<Scalars['BigInt']['input']>;
-  tick_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  token0?: InputMaybe<Scalars['String']['input']>;
-  token0Price?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  token0Price_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token0Price_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  token0_?: InputMaybe<Token_Filter>;
-  token0_contains?: InputMaybe<Scalars['String']['input']>;
-  token0_contains_nocase?: InputMaybe<Scalars['String']['input']>;
-  token0_ends_with?: InputMaybe<Scalars['String']['input']>;
-  token0_ends_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token0_gt?: InputMaybe<Scalars['String']['input']>;
-  token0_gte?: InputMaybe<Scalars['String']['input']>;
-  token0_in?: InputMaybe<Array<Scalars['String']['input']>>;
-  token0_lt?: InputMaybe<Scalars['String']['input']>;
-  token0_lte?: InputMaybe<Scalars['String']['input']>;
-  token0_not?: InputMaybe<Scalars['String']['input']>;
-  token0_not_contains?: InputMaybe<Scalars['String']['input']>;
-  token0_not_contains_nocase?: InputMaybe<Scalars['String']['input']>;
-  token0_not_ends_with?: InputMaybe<Scalars['String']['input']>;
-  token0_not_ends_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token0_not_in?: InputMaybe<Array<Scalars['String']['input']>>;
-  token0_not_starts_with?: InputMaybe<Scalars['String']['input']>;
-  token0_not_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token0_starts_with?: InputMaybe<Scalars['String']['input']>;
-  token0_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1?: InputMaybe<Scalars['String']['input']>;
-  token1Price?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  token1Price_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  token1Price_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  token1_?: InputMaybe<Token_Filter>;
-  token1_contains?: InputMaybe<Scalars['String']['input']>;
-  token1_contains_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1_ends_with?: InputMaybe<Scalars['String']['input']>;
-  token1_ends_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1_gt?: InputMaybe<Scalars['String']['input']>;
-  token1_gte?: InputMaybe<Scalars['String']['input']>;
-  token1_in?: InputMaybe<Array<Scalars['String']['input']>>;
-  token1_lt?: InputMaybe<Scalars['String']['input']>;
-  token1_lte?: InputMaybe<Scalars['String']['input']>;
-  token1_not?: InputMaybe<Scalars['String']['input']>;
-  token1_not_contains?: InputMaybe<Scalars['String']['input']>;
-  token1_not_contains_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1_not_ends_with?: InputMaybe<Scalars['String']['input']>;
-  token1_not_ends_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1_not_in?: InputMaybe<Array<Scalars['String']['input']>>;
-  token1_not_starts_with?: InputMaybe<Scalars['String']['input']>;
-  token1_not_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  token1_starts_with?: InputMaybe<Scalars['String']['input']>;
-  token1_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  totalValueLockedToken0?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  totalValueLockedToken0_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken0_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  totalValueLockedToken1?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  totalValueLockedToken1_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  totalValueLockedToken1_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-}
-
-export enum Pool_OrderBy {
-  FeeTier = 'feeTier',
-  Hooks = 'hooks',
-  Id = 'id',
-  IsV4Pool = 'isV4Pool',
-  Liquidity = 'liquidity',
-  SqrtPrice = 'sqrtPrice',
-  Tick = 'tick',
-  Token0 = 'token0',
-  Token0Price = 'token0Price',
-  Token0Decimals = 'token0__decimals',
-  Token0DerivedEth = 'token0__derivedETH',
-  Token0Id = 'token0__id',
-  Token0Name = 'token0__name',
-  Token0Symbol = 'token0__symbol',
-  Token0TotalSupply = 'token0__totalSupply',
-  Token1 = 'token1',
-  Token1Price = 'token1Price',
-  Token1Decimals = 'token1__decimals',
-  Token1DerivedEth = 'token1__derivedETH',
-  Token1Id = 'token1__id',
-  Token1Name = 'token1__name',
-  Token1Symbol = 'token1__symbol',
-  Token1TotalSupply = 'token1__totalSupply',
-  TotalValueLockedToken0 = 'totalValueLockedToken0',
-  TotalValueLockedToken1 = 'totalValueLockedToken1'
-}
-
 export interface Query {
   __typename?: 'Query';
   /** Access to subgraph metadata */
@@ -2056,8 +1821,6 @@ export interface Query {
   accountantUpdated?: Maybe<AccountantUpdated>;
   accountantUpdateds: Array<AccountantUpdated>;
   accounts: Array<Account>;
-  bundle?: Maybe<Bundle>;
-  bundles: Array<Bundle>;
   depositCancelled?: Maybe<DepositCancelled>;
   depositCancelleds: Array<DepositCancelled>;
   depositEpochState?: Maybe<DepositEpochState>;
@@ -2078,8 +1841,6 @@ export interface Query {
   managerUpdateds: Array<ManagerUpdated>;
   ownershipTransferred?: Maybe<OwnershipTransferred>;
   ownershipTransferreds: Array<OwnershipTransferred>;
-  pool?: Maybe<Pool>;
-  pools: Array<Pool>;
   queuedDeposit?: Maybe<QueuedDeposit>;
   queuedDeposits: Array<QueuedDeposit>;
   queuedWithdrawal?: Maybe<QueuedWithdrawal>;
@@ -2145,24 +1906,6 @@ export interface QueryAccountsArgs {
   skip?: InputMaybe<Scalars['Int']['input']>;
   subgraphError?: _SubgraphErrorPolicy_;
   where?: InputMaybe<Account_Filter>;
-}
-
-
-export interface QueryBundleArgs {
-  block?: InputMaybe<Block_Height>;
-  id: Scalars['ID']['input'];
-  subgraphError?: _SubgraphErrorPolicy_;
-}
-
-
-export interface QueryBundlesArgs {
-  block?: InputMaybe<Block_Height>;
-  first?: InputMaybe<Scalars['Int']['input']>;
-  orderBy?: InputMaybe<Bundle_OrderBy>;
-  orderDirection?: InputMaybe<OrderDirection>;
-  skip?: InputMaybe<Scalars['Int']['input']>;
-  subgraphError?: _SubgraphErrorPolicy_;
-  where?: InputMaybe<Bundle_Filter>;
 }
 
 
@@ -2343,24 +2086,6 @@ export interface QueryOwnershipTransferredsArgs {
   skip?: InputMaybe<Scalars['Int']['input']>;
   subgraphError?: _SubgraphErrorPolicy_;
   where?: InputMaybe<OwnershipTransferred_Filter>;
-}
-
-
-export interface QueryPoolArgs {
-  block?: InputMaybe<Block_Height>;
-  id: Scalars['ID']['input'];
-  subgraphError?: _SubgraphErrorPolicy_;
-}
-
-
-export interface QueryPoolsArgs {
-  block?: InputMaybe<Block_Height>;
-  first?: InputMaybe<Scalars['Int']['input']>;
-  orderBy?: InputMaybe<Pool_OrderBy>;
-  orderDirection?: InputMaybe<OrderDirection>;
-  skip?: InputMaybe<Scalars['Int']['input']>;
-  subgraphError?: _SubgraphErrorPolicy_;
-  where?: InputMaybe<Pool_Filter>;
 }
 
 
@@ -2970,27 +2695,12 @@ export interface Token {
   __typename?: 'Token';
   /**  Token decimals  */
   decimals: Scalars['BigInt']['output'];
-  /**  Derived price in ETH, used to provide human readable price  */
-  derivedETH: Scalars['BigDecimal']['output'];
   /**  Token address  */
   id: Scalars['Bytes']['output'];
   /**  Token name  */
   name: Scalars['String']['output'];
   /**  Token symbol  */
   symbol: Scalars['String']['output'];
-  /**  Token total supply  */
-  totalSupply: Scalars['BigInt']['output'];
-  /**  Pools token is in that are white listed for USD pricing  */
-  whitelistPools: Array<Pool>;
-}
-
-
-export interface TokenWhitelistPoolsArgs {
-  first?: InputMaybe<Scalars['Int']['input']>;
-  orderBy?: InputMaybe<Pool_OrderBy>;
-  orderDirection?: InputMaybe<OrderDirection>;
-  skip?: InputMaybe<Scalars['Int']['input']>;
-  where?: InputMaybe<Pool_Filter>;
 }
 
 export interface Token_Filter {
@@ -3005,14 +2715,6 @@ export interface Token_Filter {
   decimals_lte?: InputMaybe<Scalars['BigInt']['input']>;
   decimals_not?: InputMaybe<Scalars['BigInt']['input']>;
   decimals_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  derivedETH?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  derivedETH_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  derivedETH_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
   id?: InputMaybe<Scalars['Bytes']['input']>;
   id_contains?: InputMaybe<Scalars['Bytes']['input']>;
   id_gt?: InputMaybe<Scalars['Bytes']['input']>;
@@ -3064,29 +2766,13 @@ export interface Token_Filter {
   symbol_not_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
   symbol_starts_with?: InputMaybe<Scalars['String']['input']>;
   symbol_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
-  totalSupply?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_gt?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_gte?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  totalSupply_lt?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_lte?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_not?: InputMaybe<Scalars['BigInt']['input']>;
-  totalSupply_not_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
-  whitelistPools?: InputMaybe<Array<Scalars['String']['input']>>;
-  whitelistPools_?: InputMaybe<Pool_Filter>;
-  whitelistPools_contains?: InputMaybe<Array<Scalars['String']['input']>>;
-  whitelistPools_not?: InputMaybe<Array<Scalars['String']['input']>>;
-  whitelistPools_not_contains?: InputMaybe<Array<Scalars['String']['input']>>;
 }
 
 export enum Token_OrderBy {
   Decimals = 'decimals',
-  DerivedEth = 'derivedETH',
   Id = 'id',
   Name = 'name',
-  Symbol = 'symbol',
-  TotalSupply = 'totalSupply',
-  WhitelistPools = 'whitelistPools'
+  Symbol = 'symbol'
 }
 
 export interface Transfer {
@@ -3355,10 +3041,6 @@ export interface UserBasis {
   account: Account;
   /**  User basis in the hypoVault's underlying token  */
   basis: Scalars['BigInt']['output'];
-  /**  User basis converted to ETH  */
-  basisInETH: Scalars['BigDecimal']['output'];
-  /**  User basis converted to USD  */
-  basisInUSD: Scalars['BigDecimal']['output'];
   hypoVault: HypoVault;
   id: Scalars['Bytes']['output'];
 }
@@ -3389,22 +3071,6 @@ export interface UserBasis_Filter {
   account_starts_with_nocase?: InputMaybe<Scalars['String']['input']>;
   and?: InputMaybe<Array<InputMaybe<UserBasis_Filter>>>;
   basis?: InputMaybe<Scalars['BigInt']['input']>;
-  basisInETH?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  basisInETH_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInETH_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  basisInUSD?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_gt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_gte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
-  basisInUSD_lt?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_lte?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_not?: InputMaybe<Scalars['BigDecimal']['input']>;
-  basisInUSD_not_in?: InputMaybe<Array<Scalars['BigDecimal']['input']>>;
   basis_gt?: InputMaybe<Scalars['BigInt']['input']>;
   basis_gte?: InputMaybe<Scalars['BigInt']['input']>;
   basis_in?: InputMaybe<Array<Scalars['BigInt']['input']>>;
@@ -3450,8 +3116,6 @@ export enum UserBasis_OrderBy {
   Account = 'account',
   AccountId = 'account__id',
   Basis = 'basis',
-  BasisInEth = 'basisInETH',
-  BasisInUsd = 'basisInUSD',
   HypoVault = 'hypoVault',
   HypoVaultAccountant = 'hypoVault__accountant',
   HypoVaultCreatedAt = 'hypoVault__createdAt',

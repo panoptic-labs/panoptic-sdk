@@ -91,7 +91,7 @@ export type CoveredCallClosePlan =
       /** Buyers whose owed streamia could not be settled, and is forfeited by the close. */
       forfeitedBuyers?: number
       settledTo: Exclude<CoveredCallSettlement, 'auto'>
-      /** The leftover token sold in the same dispatch; absent for a native close. */
+      /** The leftover token sold in the same dispatch; absent when nothing is sold. */
       swept?: { tokenIndex: 0n | 1n; amountIn: bigint; amountOut: bigint }
       expected: {
         tokenFlow: TokenFlow
@@ -533,7 +533,9 @@ export async function planCoveredCallClose(
     positionSize: positions.find((position) => position.tokenId === tokenId)?.positionSize ?? 0n,
     others: positions.filter((position) => position.tokenId !== tokenId),
   })
-  if (amountIn === 0n) return native
+  /** Out of range with nothing left to sell, the burn alone already ends in one token. */
+  const nothingToSell: CoveredCallClosePlan = { ...native, settledTo }
+  if (amountIn === 0n) return nothingToSell
 
   // The sweep's commission is charged in the token being sold, which a full sweep
   // leaves nothing to pay: the first attempt reports it and the second sells less.
@@ -590,7 +592,7 @@ export async function planCoveredCallClose(
       return sweepFailed(swept.error)
     lastError = swept.error
     amountIn -= shortfall.deficit + 1n
-    if (amountIn === 0n) return native
+    if (amountIn === 0n) return nothingToSell
   }
   return sweepFailed(lastError)
 }

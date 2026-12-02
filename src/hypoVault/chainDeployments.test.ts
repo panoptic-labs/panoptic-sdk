@@ -60,8 +60,7 @@ describe('chainDeployments', () => {
 
     expect(deployment.hypovault.vaults.usdcPlpVault).toBe(SEPOLIA_HYPOVAULT_ADDRESSES.usdcPlpVault)
     expect(deployment.panoptic.v2.panopticQuery).toBe(SEPOLIA_PANOPTIC_V2_ADDRESSES.panopticQuery)
-    expect(deployment.subgraphs.hypovault).toContain('/hypovault-subgraph-sepolia/prod/gn')
-    expect(deployment.subgraphs.panoptic).toContain('/panoptic-subgraph-sepolia/v2_prod/gn')
+    expect(deployment.subgraphs).toEqual({})
     expect(getEthUsdcMarket(deployment).poolId.startsWith('0x')).toBe(true)
   })
 

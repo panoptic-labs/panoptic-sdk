@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { hourlyMarketHistory } from './hourlyMarketHistory'
+import { hourlyMarketHistory, realizedSigmaAnnual } from './hourlyMarketHistory'
 import { pInRangeAt, pStayBelow } from './rangeProbability'
 
 const endTime = 3600 * 1000
@@ -36,15 +36,31 @@ it('deduplicates, excludes partial hours and invalid ticks, and retains gaps in 
   expect(sparse.sampleCount).toBe(719)
   expect(sparse.sigmaAnnual).toBeLessThan(hourlyMarketHistory(input).sigmaAnnual ?? 0)
 })
-it('suppresses volatility for sparse, short or stale history', () => {
+it('flags sparse, short or stale history as incomplete but still measures its volatility', () => {
   for (const subset of [
     samples.slice(4),
     samples.slice(0, -3),
-    samples.filter((_, i) => i % 4 === 0),
-    [],
+    samples.filter((_, i) => i % 4 !== 0),
   ]) {
-    expect(hourlyMarketHistory({ ...input, samples: subset }).sigmaAnnual).toBeUndefined()
+    const result = hourlyMarketHistory({ ...input, samples: subset })
+    expect(result.complete).toBe(false)
+    expect(result.sigmaAnnual).toBeGreaterThan(0)
   }
+  expect(hourlyMarketHistory(input).complete).toBe(true)
+})
+it('measures volatility from two observations and none from fewer', () => {
+  const two = samples.slice(-2)
+  const result = hourlyMarketHistory({ ...input, samples: two })
+  expect(result.sigmaAnnual).toBeCloseTo(10 * Math.log(1.0001) * Math.sqrt(365 * 24), 10)
+  expect(result.measuredDays).toBeCloseTo(1 / 24)
+  expect(hourlyMarketHistory({ ...input, samples: samples.slice(-1) }).sigmaAnnual).toBeUndefined()
+  expect(hourlyMarketHistory({ ...input, samples: [] }).sigmaAnnual).toBeUndefined()
+})
+it('annualizes minute closes by their elapsed time', () => {
+  const minutes = Array.from({ length: 61 }, (_, i) => ({ timestamp: i * 60, tick: i % 2 ? 1 : 0 }))
+  expect(realizedSigmaAnnual(minutes)).toBeCloseTo(Math.log(1.0001) * Math.sqrt(365 * 24 * 60), 10)
+  expect(realizedSigmaAnnual(minutes.slice(0, 1))).toBeUndefined()
+  expect(realizedSigmaAnnual(minutes.map((point) => ({ ...point, tick: 5 })))).toBeUndefined()
 })
 it('omits 24h change when the reference close is missing', () => {
   expect(
@@ -74,7 +90,47 @@ it('handles crossed barriers, zero volatility, short horizons and invalid inputs
 it('allows small edge gaps without discarding otherwise sufficient history', () => {
   for (const subset of [samples.slice(1), samples.slice(0, -1)]) {
     const result = hourlyMarketHistory({ ...input, samples: subset })
-    expect(result.sigmaAnnual).toBeDefined()
+    expect(result.complete).toBe(true)
     expect(result.change24h).toBeDefined()
+  }
+})
+
+it('measures a pool created inside the window from its creation', () => {
+  const listed = samples.slice(-291)
+  const createdAt = (listed[0]?.timestamp ?? 0) - 1800
+  const result = hourlyMarketHistory({ ...input, samples: listed, createdAt })
+  expect(result.sigmaAnnual).toBeCloseTo(10 * Math.log(1.0001) * Math.sqrt(365 * 24), 10)
+  expect(result.expectedCount).toBe(291)
+  expect(result.historyDays).toBeCloseTo(291 / 24)
+  expect(result.coveragePercent).toBe('100.0')
+  const week = samples.slice(-168)
+  expect(
+    hourlyMarketHistory({ ...input, samples: week, createdAt: week[0]?.timestamp }).complete,
+  ).toBe(true)
+  const young = hourlyMarketHistory({
+    ...input,
+    samples: samples.slice(-167),
+    createdAt: samples.at(-167)?.timestamp,
+  })
+  expect(young.complete).toBe(false)
+  expect(young.sigmaAnnual).toBeGreaterThan(0)
+  expect(hourlyMarketHistory({ ...input, createdAt: 0 }).historyDays).toBe(30)
+})
+it('treats late-starting history of an established or unknown-age pool as incomplete', () => {
+  const late = samples.slice(-291)
+  for (const createdAt of [undefined, endTime - 720 * 3600 - 1]) {
+    const result = hourlyMarketHistory({ ...input, samples: late, createdAt })
+    expect(result.complete).toBe(false)
+    expect(result.sigmaAnnual).toBeGreaterThan(0)
+    expect(result.historyDays).toBe(30)
+    expect(result.coveragePercent).toBe('40.4')
+  }
+})
+it('reports zero coverage for a pool created within the current hour', () => {
+  for (const createdAt of [endTime - 600, endTime + 600]) {
+    const result = hourlyMarketHistory({ ...input, samples: [], createdAt })
+    expect(result.sigmaAnnual).toBeUndefined()
+    expect(result.historyDays).toBe(0)
+    expect(result.coveragePercent).toBe('0.0')
   }
 })
