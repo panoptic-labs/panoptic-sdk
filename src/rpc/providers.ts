@@ -25,6 +25,7 @@ const alchemyChains = {
   130: 'unichain-mainnet',
   4663: 'robinhood-mainnet',
   57073: 'ink-mainnet',
+  56: 'bnb-mainnet',
   11155111: 'eth-sepolia',
 } as const
 

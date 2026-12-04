@@ -2,7 +2,7 @@
  * Per-chain Uniswap v4 infrastructure addresses (Universal Router, V4Quoter,
  * PoolManager, Permit2).
  *
- * Supports Ethereum mainnet, Robinhood and Ink; other chains throw {@link UnsupportedChainError}
+ * Supports Ethereum mainnet, Robinhood, Ink, Base, Arbitrum, Unichain and BNB; other chains throw {@link UnsupportedChainError}
  * unless every address is supplied via the `overrides` argument (e.g. anvil
  * fork tests, or bots targeting a not-yet-listed chain).
  *
@@ -78,6 +78,21 @@ export const UNISWAP_V4_ADDRESSES: Record<number, UniswapV4Addresses> = {
     v4Quoter: '0x3972c00f7ed4885e145823eb7c655375d275a1c5',
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
     positionManager: '0x1b35d13a2e2528f192637f14b05f0dc0e7deb566',
+    permit2: PERMIT2_ADDRESS,
+  },
+  // Unichain and BNB: each contract's poolManager() is the chain's PoolManager.
+  130: {
+    universalRouter: '0xEf740bf23aCaE26f6492B10de645D6B98dC8Eaf3',
+    v4Quoter: '0x333E3C607B141b18fF6de9f258Db6e77fE7491E0',
+    poolManager: '0x1F98400000000000000000000000000000000004',
+    positionManager: '0x4529A01c7A0410167c5740C487A8DE60232617bf',
+    permit2: PERMIT2_ADDRESS,
+  },
+  56: {
+    universalRouter: '0x1906c1d672b88cD1B9aC7593301cA990F94Eae07',
+    v4Quoter: '0x9F75dD27D6664c475B90e105573E550ff69437B0',
+    poolManager: '0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF',
+    positionManager: '0x7A4a5c919aE2541AeD11041A1AEeE68f1287f95b',
     permit2: PERMIT2_ADDRESS,
   },
 }

@@ -3,7 +3,7 @@
  * Router. The Universal Router itself is shared with v4 (see
  * `uniswap/v4/addresses`); only the v3 QuoterV2 is specific to v3.
  *
- * Supports Ethereum mainnet, Robinhood, Ink, Base and Arbitrum; other chains throw {@link UnsupportedChainError}
+ * Supports Ethereum mainnet, Robinhood, Ink, Base, Arbitrum, Unichain and BNB; other chains throw {@link UnsupportedChainError}
  * unless the address is supplied via overrides (fork tests / new chains).
  *
  * @module uniswap/v3/addresses
@@ -47,6 +47,15 @@ export const UNISWAP_V3_ADDRESSES: Record<number, UniswapV3Addresses> = {
   57073: {
     quoterV2: '0x96b572D2d880cf2Fa2563651BD23ADE6f5516652',
     nonfungiblePositionManager: '0xc0836e5b058bbe22ae2266e1ac488a1a0fd8dce8',
+  },
+  // Unichain and BNB: QuoterV2.factory() and the NFPM's factory() are each chain's v3 factory.
+  130: {
+    quoterV2: '0x385A5cf5F83e99f7BB2852b6A19C3538b9FA7658',
+    nonfungiblePositionManager: '0x943e6e07a7E8E791dAFC44083e54041D743C46E9',
+  },
+  56: {
+    quoterV2: '0x78D78E420Da98ad378D7799bE8f4AF69033EB077',
+    nonfungiblePositionManager: '0x7b8A01B39D58278b5DE7e48c8449c9f4F5170613',
   },
 }
 

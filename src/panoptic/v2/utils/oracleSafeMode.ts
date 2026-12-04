@@ -82,7 +82,12 @@ export function decodeOracleRiskParameters(
   return { emaPeriods: decodedPeriods, maxTicksDelta, maxClampDelta }
 }
 
-/** Explain the on-chain SafeMode level using this deployment's RiskEngine constants. */
+/**
+ * Explain the on-chain SafeMode level using this deployment's RiskEngine constants.
+ *
+ * apps/oracle-keeper (`inOracleSafeMode` in src/trigger.ts) relies on the same additive level,
+ * oracle causes plus lockMode; keep the two in sync.
+ */
 export function diagnoseOracleSafeMode(
   state: DiagnosticOracleState,
   parameters: OracleRiskParameters,
