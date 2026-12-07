@@ -39,6 +39,12 @@ export {
   resolvePanopticPoolFromPoolId,
   simulateDeployNewPool,
 } from './factory'
+export {
+  type PanopticFactories,
+  type PanopticPoolDeployment,
+  type PanopticPoolDeployments,
+  getPanopticPoolDeployments,
+} from './poolDeployments'
 
 // Local (off-chain) factory mining
 export {
@@ -233,10 +239,13 @@ export {
   getGuardianUnlockState,
 } from './guardian'
 export {
+  type GetSafeModeDiagnosisParams,
   type GetSafeModeParams,
+  type SafeModeDiagnosisState,
   type SafeModeState,
   type SafeModeStatusValue,
   getSafeMode,
+  getSafeModeDiagnosis,
   SafeModeStatus,
 } from './safeMode'
 
@@ -283,6 +292,7 @@ export {
   MINT_BUFFER_DENOMINATOR,
   mintableAfterBuffer,
 } from './mintBuffer'
+export { getPoolMintBuffer } from './poolMintBuffer'
 
 // Delta hedging utilities
 export { type DeltaHedgeResult, type GetDeltaHedgeParamsInput, getDeltaHedgeParams } from './hedge'
@@ -294,6 +304,7 @@ export { type CollateralSharePriceData, getCollateralSharePrices } from './colla
 export { getCollateralTotalAssetsBatch } from './collateralTotalAssets'
 
 // Account buying power
+export { type AccountFunds, type GetAccountFundsParams, getAccountFunds } from './accountFunds'
 export {
   type AccountBuyingPower,
   type GetAccountBuyingPowerParams,

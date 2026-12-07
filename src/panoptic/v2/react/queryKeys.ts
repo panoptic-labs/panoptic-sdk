@@ -55,6 +55,12 @@ export const queryKeys = {
     [...queryKeys.all, 'safeMode', chainId.toString(), poolAddress] as const,
 
   /**
+   * Key for the per-condition safe mode diagnosis.
+   */
+  safeModeDiagnosis: (chainId: bigint, poolAddress: Address) =>
+    [...queryKeys.all, 'safeModeDiagnosis', chainId.toString(), poolAddress] as const,
+
+  /**
    * Key for Guardian pool-unlock state.
    */
   guardianUnlock: (chainId: bigint, poolAddress: Address) =>

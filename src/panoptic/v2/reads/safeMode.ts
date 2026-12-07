@@ -12,6 +12,8 @@ import type { Address, PublicClient } from 'viem'
 import { panopticPoolV2Abi } from '../../../generated'
 import { getBlockMeta } from '../clients/blockMeta'
 import type { BlockMeta, SafeModeState as OracleSafeModeState } from '../types'
+import { type OracleSafeModeDiagnosis, diagnoseOracleSafeMode } from '../utils/oracleSafeMode'
+import { getOracleRiskParameters, getOracleState } from './pool'
 
 /**
  * Safe mode status values.
@@ -127,5 +129,44 @@ export async function getSafeMode(params: GetSafeModeParams): Promise<SafeModeSt
     canLiquidate: true,
     canSwapAtMint: true,
     _meta,
+  }
+}
+
+export interface GetSafeModeDiagnosisParams {
+  client: PublicClient
+  poolAddress: Address
+  blockNumber?: bigint
+}
+
+export interface SafeModeDiagnosisState extends OracleSafeModeDiagnosis {
+  _meta: BlockMeta
+}
+
+/**
+ * Which RiskEngine conditions put a pool in safe mode, read at one block: the
+ * oracle ticks, `isSafeMode()`, and the pool's RiskEngine thresholds.
+ */
+export async function getSafeModeDiagnosis(
+  params: GetSafeModeDiagnosisParams,
+): Promise<SafeModeDiagnosisState> {
+  const { client, poolAddress } = params
+  const blockNumber = params.blockNumber ?? (await client.getBlockNumber())
+
+  const [oracleState, [onchainLevel, riskEngineAddress]] = await Promise.all([
+    getOracleState({ client, poolAddress, blockNumber }),
+    client.multicall({
+      contracts: [
+        { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'isSafeMode' },
+        { address: poolAddress, abi: panopticPoolV2Abi, functionName: 'riskEngine' },
+      ],
+      allowFailure: false,
+      blockNumber,
+    }),
+  ])
+  const parameters = await getOracleRiskParameters({ client, riskEngineAddress, blockNumber })
+
+  return {
+    ...diagnoseOracleSafeMode(oracleState, parameters, BigInt(onchainLevel)),
+    _meta: oracleState._meta,
   }
 }

@@ -5,6 +5,7 @@ import {
   MAINNET_ETH_USDC_5BPS_V3_PANOPTIC_POOL_ADDRESSES,
   requireChainDeployment,
   ROBINHOOD_CHAIN_ID,
+  ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES,
 } from '../chainDeployments'
 import { getVaultPoolInfos } from '../utils/vaultManagerInput'
 import { getHypoVaultConfigForVault } from './vaultToConfig'
@@ -85,7 +86,7 @@ describe('getHypoVaultConfigForVault', () => {
     expect(config?.deltaHedge?.timedRehedge).toBeUndefined()
     expect(getVaultPoolInfos(vault, ROBINHOOD_CHAIN_ID)).toEqual([
       {
-        pool: deployment.panoptic.pool.panopticPool,
+        pool: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.panopticPool,
         token0: '0x117cc2133c37B721F49dE2A7a74833232B3B4C0C',
         token1: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168',
         maxPriceDeviation: 100,

@@ -20,6 +20,7 @@ export interface OracleRiskParameters {
 
 export type OracleSafeModeCause =
   | 'externalShock'
+  | 'severeShock'
   | 'internalDisagreement'
   | 'highDivergence'
   | 'guardianLock'
@@ -32,9 +33,16 @@ export interface OracleSafeModeDiagnosis {
   reproducedLevel: bigint
   matchesOnchain: boolean
   causes: readonly OracleSafeModeCause[]
+  /** |currentTick - spotEMA|; above `maxTicksDelta` is an external shock, above twice it a severe one. */
   externalShockDelta: bigint
   internalDisagreementDelta: bigint
   highDivergenceDelta: bigint
+  /** External-shock threshold, in ticks. */
+  maxTicksDelta: bigint
+  /** Severe-shock threshold (2 * maxTicksDelta), in ticks. Only RiskEngine v2.1+ checks it. */
+  severeShockThreshold: bigint
+  /** Internal-disagreement and high-divergence threshold (maxTicksDelta / 2), in ticks. */
+  internalThreshold: bigint
   guardianLocked: boolean
   /** Minimum whole 64-second oracle epochs to wait after the last observation. */
   minimumPokeEpochs: bigint
@@ -97,18 +105,29 @@ export function diagnoseOracleSafeMode(
   const internalDisagreementDelta = absoluteDelta(state.spotEMA, state.fastEMA)
   const highDivergenceDelta = absoluteDelta(state.medianTick, state.slowEMA)
   const internalThreshold = parameters.maxTicksDelta / 2n
+  const severeShockThreshold = 2n * parameters.maxTicksDelta
   const externalShock = externalShockDelta > parameters.maxTicksDelta
+  const severeShock = externalShockDelta > severeShockThreshold
   const internalDisagreement = internalDisagreementDelta > internalThreshold
   const highDivergence = highDivergenceDelta > internalThreshold
   const guardianLocked = state.lockMode !== 0n
 
-  const algorithmicLevel =
-    (externalShock ? 1n : 0n) + (internalDisagreement ? 1n : 0n) + (highDivergence ? 1n : 0n)
-  const reproducedLevel = algorithmicLevel + state.lockMode
+  const legacyLevel =
+    (externalShock ? 1n : 0n) +
+    (internalDisagreement ? 1n : 0n) +
+    (highDivergence ? 1n : 0n) +
+    state.lockMode
+  // RiskEngine v2.1 adds 2 more for a severe shock (an external shock past 2 * MAX_TICKS_DELTA),
+  // taking the level to 3: no new mints. Engines deployed before v2.1 lack it, so the on-chain
+  // level decides which formula this engine runs; the two only differ during a severe shock.
+  const v21Level = legacyLevel + (severeShock ? 2n : 0n)
+  const isSevereShockActive = severeShock && v21Level === onchainLevel
+  const reproducedLevel = legacyLevel === onchainLevel ? legacyLevel : v21Level
   const matchesOnchain = reproducedLevel === onchainLevel
   const causes: OracleSafeModeCause[] = []
   if (matchesOnchain) {
     if (externalShock) causes.push('externalShock')
+    if (isSevereShockActive) causes.push('severeShock')
     if (internalDisagreement) causes.push('internalDisagreement')
     if (highDivergence) causes.push('highDivergence')
   } else {
@@ -134,6 +153,9 @@ export function diagnoseOracleSafeMode(
     externalShockDelta,
     internalDisagreementDelta,
     highDivergenceDelta,
+    maxTicksDelta: parameters.maxTicksDelta,
+    severeShockThreshold,
+    internalThreshold,
     guardianLocked,
     minimumPokeEpochs,
     shouldPoke: onchainLevel > 0n && !guardianLocked,

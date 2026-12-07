@@ -47,6 +47,24 @@ describe('position fillability', () => {
     ).toBe(true)
   })
 
+  it('rejects a tokenId the pool cannot mint, whatever the liquidity', () => {
+    const offGrid = encodeLeg({
+      index: 0n,
+      asset: 0n,
+      tokenType: 0n,
+      optionRatio: 1n,
+      isLong: 1n,
+      riskPartner: 0n,
+      strike: 2n,
+      width: 10n,
+    })
+    expect(
+      isPositionFillable(position(poolId | offGrid), {
+        '-48-52-0': { netLiquidity: 10n ** 23n, longLiquidity: 0n },
+      }),
+    ).toBe(false)
+  })
+
   it('accounts for repeated chunks and leg ratios', () => {
     const single = position()
     const repeated = position(poolId | leg(0n) | leg(1n))

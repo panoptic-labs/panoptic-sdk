@@ -61,7 +61,16 @@ const QUOTE_STUB_FROM = '0x0000000000000000000000000000000000000001' as const
  * disconnected) is used as the order owner (`from`); disabled while the chain
  * has no order book.
  */
-export function useQuoteCowSwap(params?: OmitChainAndFrom<QuoteCowSwapParams>) {
+export interface UseQuoteCowSwapOptions {
+  refetchInterval?: number | false
+  staleTime?: number
+  refetchOnWindowFocus?: boolean
+}
+
+export function useQuoteCowSwap(
+  params?: OmitChainAndFrom<QuoteCowSwapParams>,
+  options?: UseQuoteCowSwapOptions,
+) {
   const { publicClient, chainId, account, clientScope } = usePanopticContext()
   return useQuery({
     // Raw `params` carries bigints that break TanStack v5's JSON key hashing; the
@@ -82,17 +91,19 @@ export function useQuoteCowSwap(params?: OmitChainAndFrom<QuoteCowSwapParams>) {
     ] as const,
     queryFn: () => quoteCowSwap({ chainId, from: account ?? QUOTE_STUB_FROM, ...params! }),
     enabled: params !== undefined && isCowSupportedChain(chainId),
-    staleTime: 0,
-    refetchInterval: QUOTE_REFETCH_INTERVAL_MS,
+    staleTime: options?.staleTime ?? 0,
+    refetchInterval: options?.refetchInterval ?? QUOTE_REFETCH_INTERVAL_MS,
+    refetchOnWindowFocus: options?.refetchOnWindowFocus,
   })
 }
 
 /** Check the ERC20 → GPv2VaultRelayer allowance for the sell token. */
 export function useCheckCowApproval(params?: OmitClientOnly<CheckCowApprovalParams>) {
   const { publicClient, chainId, clientScope } = usePanopticContext()
+  const requiredAmount = params?.amount ?? 0n
   return useQuery({
-    // Raw `params` carries bigints that break TanStack v5's JSON key hashing; the
-    // stringified scalars below fully capture the query identity.
+    // Allowance depends only on (chainId, sellToken, owner); compare against `amount` in select
+    // so editing the amount or refreshing quotes does not re-fire allowance RPCs.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryKey: [
       ...queryKeys.all,
@@ -101,12 +112,15 @@ export function useCheckCowApproval(params?: OmitClientOnly<CheckCowApprovalPara
       chainId,
       params?.sellToken,
       params?.owner,
-      params?.amount?.toString(),
       getClientCacheScopeKey(publicClient, clientScope),
     ] as const,
     queryFn: () => checkCowApproval({ client: publicClient, ...params! }),
     enabled: params !== undefined,
-    staleTime: 0,
+    staleTime: 30_000,
+    select: (data) => ({
+      ...data,
+      needsApproval: data.allowance < requiredAmount,
+    }),
   })
 }
 

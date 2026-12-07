@@ -47,6 +47,33 @@ describe('getTokenIdValidationError', () => {
     ).toBeNull()
   })
 
+  it('rejects the reported off-grid RFQ strike', () => {
+    expect(getTokenIdValidationError(0xa03142c203000a0888e6a0c2ddn)).toMatch(/valid tick/)
+  })
+
+  it.each([
+    { width: 10n, strike: 201772n, valid: false },
+    { width: 10n, strike: 201770n, valid: true },
+    { width: 1n, strike: 201775n, valid: true },
+    { width: 1n, strike: 201770n, valid: false },
+    { width: 3n, strike: -201765n, valid: true },
+    { width: 3n, strike: -201770n, valid: false },
+  ])('requires both range ends on the tick spacing: %o', ({ width, strike, valid }) => {
+    const error = getTokenIdValidationError(position([{ ...leg, width, strike }]))
+    if (valid) expect(error).toBeNull()
+    else expect(error).toMatch(/valid tick/)
+  })
+
+  it('skips tick alignment for zero-width legs', () => {
+    expect(getTokenIdValidationError(position([{ ...leg, width: 0n, strike: 201773n }]))).toBeNull()
+  })
+
+  it('rejects ranges that leave the tick domain', () => {
+    expect(getTokenIdValidationError(position([{ ...leg, width: 10n, strike: 887250n }]))).toMatch(
+      /tick bounds/,
+    )
+  })
+
   it.each([-1n, 1n << 256n])('rejects values outside uint256: %s', (tokenId) => {
     expect(getTokenIdValidationError(tokenId)).toMatch(/uint256/)
   })

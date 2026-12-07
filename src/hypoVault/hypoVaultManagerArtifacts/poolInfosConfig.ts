@@ -2,6 +2,7 @@ import {
   BASE_CHAIN_ID,
   getEthUsdcMarket,
   MAINNET_CHAIN_ID,
+  MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES,
   requireChainDeployment,
   SEPOLIA_CHAIN_ID,
 } from '../chainDeployments'
@@ -55,7 +56,7 @@ export const BASE_VAULT_ADDRESSES = BASE_DEPLOYMENT.hypovault.vaults
 
 export const MAINNET_ETH_USDC_V4_POOL_INFO = {
   maxPriceDeviation: MAX_PRICE_DEVIATION,
-  pool: MAINNET_DEPLOYMENT.panoptic.pool.panopticPool,
+  pool: MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES.panopticPool,
   token0: getEthUsdcMarket(MAINNET_DEPLOYMENT).currency0,
   token1: getEthUsdcMarket(MAINNET_DEPLOYMENT).currency1,
   positionScanFromBlock: 25_302_077n,

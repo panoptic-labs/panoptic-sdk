@@ -1,11 +1,15 @@
-import { MAINNET_CHAIN_ID, requireChainDeployment } from '../chainDeployments'
+import {
+  MAINNET_CHAIN_ID,
+  MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES,
+  requireChainDeployment,
+} from '../chainDeployments'
 import { MAINNET_WETH_PLP_COMPILED_POOL_POLICY } from '../hypoVaultManagerArtifacts/MainnetWETHPLPStrategistLeaves'
 import type { HypoVaultManagerConfig } from './schema'
 
 const MAINNET_DEPLOYMENT = requireChainDeployment(MAINNET_CHAIN_ID)
 const MAINNET_HYPOVAULT_ADDRESSES = MAINNET_DEPLOYMENT.hypovault.vaults
 const MAINNET_HYPOVAULT_MANAGER_ADDRESSES = MAINNET_DEPLOYMENT.hypovault.managers
-const MAINNET_PANOPTIC_POOL_ADDRESSES = MAINNET_DEPLOYMENT.panoptic.pool
+const MAINNET_PANOPTIC_POOL_ADDRESSES = MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES
 const MAINNET_V3_POOL_ADDRESSES = MAINNET_DEPLOYMENT.panoptic.additionalPools?.ethUsdc5bpsV3
 if (MAINNET_V3_POOL_ADDRESSES === undefined) {
   throw new Error('Missing mainnet ETH/USDC 5bps v3 Panoptic pool deployment')

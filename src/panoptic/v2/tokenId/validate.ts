@@ -1,5 +1,6 @@
+import { MAX_TICK, MIN_TICK } from '../utils/constants'
 import { TOKEN_ID_BITS } from './constants'
-import { decodeLeg } from './encoding'
+import { decodeLeg, decodeTickSpacing } from './encoding'
 
 /**
  * Validate a TokenId's structure using the rules of TokenId.validate.
@@ -19,6 +20,7 @@ export function getTokenIdValidationError(tokenId: bigint): string | null {
     legs.push(leg)
   }
   if (legs.length === 0) return 'Position must contain at least one leg.'
+  const tickSpacing = decodeTickSpacing(tokenId)
 
   const chunks = new Set<string>()
   for (const leg of legs) {
@@ -30,6 +32,18 @@ export function getTokenIdValidationError(tokenId: bigint): string | null {
 
     if (leg.strike <= -887272n || leg.strike >= 887272n) {
       return 'Position strike must be inside the pool tick bounds.'
+    }
+    if (leg.width > 0n) {
+      // PanopticMath.getTicks: the pool only accepts ticks on its tick spacing.
+      const span = leg.width * tickSpacing
+      const lower = leg.strike - span / 2n
+      const upper = leg.strike + (span + 1n) / 2n
+      if (tickSpacing <= 0n || lower % tickSpacing !== 0n || upper % tickSpacing !== 0n) {
+        return 'Position strike is not on a valid tick for this pool. Pick a strike from the ladder.'
+      }
+      if (lower < MIN_TICK || upper > MAX_TICK) {
+        return 'Position range must be inside the pool tick bounds.'
+      }
     }
     const partner = legs[Number(leg.riskPartner)]
     if (!partner || partner.riskPartner !== leg.index) {

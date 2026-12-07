@@ -1,4 +1,9 @@
-import { getSpyUsdgMarket, requireChainDeployment, ROBINHOOD_CHAIN_ID } from '../chainDeployments'
+import {
+  getSpyUsdgMarket,
+  requireChainDeployment,
+  ROBINHOOD_CHAIN_ID,
+  ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES,
+} from '../chainDeployments'
 import { ROBINHOOD_SPY_USDG_POOL_DEPLOYMENT_BLOCK } from '../hypoVaultManagerArtifacts/poolInfosConfig'
 import { ROBINHOOD_USDG_PLP_COMPILED_POOL_POLICY } from '../hypoVaultManagerArtifacts/RobinhoodUSDGPLPStrategistLeaves'
 import type { HypoVaultManagerConfig } from './schema'
@@ -24,9 +29,9 @@ export const UsdgPlpVaultRobinhoodProdConfig: HypoVaultManagerConfig = {
   chainId: ROBINHOOD_CHAIN_ID,
   hypoVaultAddress: vault,
   addresses: {
-    ethUsdc500bpsV4Collateral0: deployment.panoptic.pool.collateralTracker0,
-    ethUsdc500bpsV4Collateral1: deployment.panoptic.pool.collateralTracker1,
-    ethUsdc500bpsV4PanopticPool: deployment.panoptic.pool.panopticPool,
+    ethUsdc500bpsV4Collateral0: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker0,
+    ethUsdc500bpsV4Collateral1: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker1,
+    ethUsdc500bpsV4PanopticPool: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.panopticPool,
     hypoVaultManagerWithMerkleVerification: manager,
     hypoVault: vault,
     underlyingToken: getSpyUsdgMarket(deployment).currency1,
@@ -38,7 +43,7 @@ export const UsdgPlpVaultRobinhoodProdConfig: HypoVaultManagerConfig = {
   manualTxDefaults: {
     collateralAllocations: [
       {
-        trackerAddress: deployment.panoptic.pool.collateralTracker1,
+        trackerAddress: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker1,
         allocationBps: 10_000,
       },
     ],

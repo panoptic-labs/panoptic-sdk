@@ -28,6 +28,7 @@ describe('getGuardianLockAuthority', () => {
         builderCode: 42n,
       }),
     ).resolves.toEqual({
+      riskEngineAddress: RISK_ENGINE,
       guardianAddress: GUARDIAN,
       isBuilderAdmin: true,
       revoked: false,

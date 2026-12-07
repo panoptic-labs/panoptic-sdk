@@ -135,6 +135,8 @@ export interface GetGuardianLockAuthorityParams {
 }
 
 export interface GuardianLockAuthority {
+  /** The pool's RiskEngine, whose `GUARDIAN()` is `guardianAddress` */
+  riskEngineAddress: Address
   guardianAddress: Address
   /** `account` administers the builder wallet `builderCode` resolves to on the pool's RiskEngine */
   isBuilderAdmin: boolean
@@ -179,5 +181,11 @@ export async function getGuardianLockAuthority(
     blockNumber,
     allowFailure: false,
   })
-  return { guardianAddress, isBuilderAdmin, revoked, canLock: isBuilderAdmin && !revoked }
+  return {
+    riskEngineAddress,
+    guardianAddress,
+    isBuilderAdmin,
+    revoked,
+    canLock: isBuilderAdmin && !revoked,
+  }
 }

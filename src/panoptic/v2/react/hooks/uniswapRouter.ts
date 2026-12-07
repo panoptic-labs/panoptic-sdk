@@ -66,11 +66,11 @@ function requireWallet(walletClient?: WalletClient, account?: Address) {
  * never changes for a given pool address).
  */
 export function usePoolVersion(poolAddress: Address) {
-  const { publicClient } = usePanopticContext()
+  const { publicClient, chainId } = usePanopticContext()
   const isRealPool = poolAddress !== '0x0000000000000000000000000000000000000000'
   const { data, isLoading, isError } = useQuery({
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    queryKey: [...queryKeys.all, 'poolVersion', poolAddress] as const,
+    queryKey: [...queryKeys.all, 'poolVersion', chainId.toString(), poolAddress] as const,
     queryFn: async () => {
       const meta = await getPoolMetadata({ client: publicClient, poolAddress })
       return meta.isV4
@@ -165,21 +165,37 @@ export function useQuoteSwapExactOutViaRouter(
  */
 export function useCheckRouterApproval(params?: OmitInjectedWithChain<CheckRouterApprovalParams>) {
   const { publicClient, chainId, clientScope } = usePanopticContext()
+  const requiredAmount = params?.amount ?? 0n
   return useQuery({
+    // Allowance depends only on (chainId, tokenIn, owner); compare against `amount` in select
+    // so editing the amount or refreshing quotes does not re-fire allowance RPCs.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryKey: [
       ...queryKeys.all,
       'uniswapRouter',
       'approval',
-      chainId,
+      chainId.toString(),
       params?.tokenIn,
       params?.owner,
-      params?.amount?.toString(),
       getClientCacheScopeKey(publicClient, clientScope),
     ] as const,
-    queryFn: () => checkRouterApproval({ client: publicClient, chainId, ...params! }),
+    queryFn: () => {
+      if (!params) throw new PanopticError('params is required')
+      return checkRouterApproval({ client: publicClient, chainId, ...params, amount: 0n })
+    },
     enabled: params !== undefined,
-    staleTime: 0,
+    staleTime: 30_000,
+    select: (data) => {
+      const nowSecs = BigInt(Math.floor(Date.now() / 1000))
+      return {
+        ...data,
+        needsErc20Approval: data.erc20Allowance < requiredAmount,
+        needsPermit2Approval:
+          data.needsPermit2Approval ||
+          data.permit2Amount < requiredAmount ||
+          data.permit2Expiration <= nowSecs,
+      }
+    },
   })
 }
 
@@ -215,7 +231,12 @@ export function useSwapExactInViaRouter(poolAddress: Address) {
         ...params,
       })
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      const invalidateApproval = () =>
+        void queryClient.invalidateQueries({
+          queryKey: [...queryKeys.all, 'uniswapRouter', 'approval'],
+        })
+      void result.wait().then(invalidateApproval, invalidateApproval)
       if (!account) return
       for (const key of mutationEffects.deposit({ chainId, poolAddress, account })) {
         queryClient.invalidateQueries({ queryKey: key })
@@ -256,7 +277,12 @@ export function useSwapExactOutViaRouter(poolAddress: Address) {
         ...params,
       })
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      const invalidateApproval = () =>
+        void queryClient.invalidateQueries({
+          queryKey: [...queryKeys.all, 'uniswapRouter', 'approval'],
+        })
+      void result.wait().then(invalidateApproval, invalidateApproval)
       if (!account) return
       for (const key of mutationEffects.deposit({ chainId, poolAddress, account })) {
         queryClient.invalidateQueries({ queryKey: key })

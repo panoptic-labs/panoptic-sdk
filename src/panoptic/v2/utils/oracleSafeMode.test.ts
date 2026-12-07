@@ -82,6 +82,30 @@ describe('diagnoseOracleSafeMode', () => {
     })
   })
 
+  it('reports a severe shock past 2 * MAX_TICKS_DELTA on a v2.1 engine', () => {
+    expect(diagnoseOracleSafeMode({ ...base, currentTick: 2_448n }, parameters, 1n)).toMatchObject({
+      causes: ['externalShock'],
+      matchesOnchain: true,
+    })
+    expect(diagnoseOracleSafeMode({ ...base, currentTick: 2_449n }, parameters, 3n)).toMatchObject({
+      level: 3n,
+      reproducedLevel: 3n,
+      matchesOnchain: true,
+      causes: ['externalShock', 'severeShock'],
+      severeShockThreshold: 1_448n,
+      internalThreshold: 362n,
+    })
+  })
+
+  it('omits the severe shock on an engine that predates it', () => {
+    expect(diagnoseOracleSafeMode({ ...base, currentTick: 2_449n }, parameters, 1n)).toMatchObject({
+      level: 1n,
+      reproducedLevel: 1n,
+      matchesOnchain: true,
+      causes: ['externalShock'],
+    })
+  })
+
   it('treats the on-chain level as authoritative when the formula differs', () => {
     expect(diagnoseOracleSafeMode(base, parameters, 1n)).toMatchObject({
       level: 1n,

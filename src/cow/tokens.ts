@@ -58,14 +58,50 @@ interface RawTokenList {
 }
 
 const LIST_CACHE_TTL_MS = 3_600_000
-const listCache = new Map<string, { fetchedAt: number; list: Promise<RawTokenList | null> }>()
+const LIST_FETCH_TIMEOUT_MS = 3_000
+
+interface IndexedTokenList {
+  byChainAndSymbol: Map<string, CowTokenInfo>
+}
+
+function indexTokenList(raw: RawTokenList): IndexedTokenList {
+  const byChainAndSymbol = new Map<string, CowTokenInfo>()
+  for (const t of raw.tokens) {
+    if (!t || typeof t.symbol !== 'string' || typeof t.address !== 'string') continue
+    const symbolUpper = t.symbol.toUpperCase()
+    const chainKey = t.chainId === undefined ? 'any' : String(t.chainId)
+    const key = `${chainKey}:${symbolUpper}`
+    if (byChainAndSymbol.has(key)) continue
+    let address: Address
+    try {
+      address = getAddress(t.address)
+    } catch {
+      continue
+    }
+    byChainAndSymbol.set(key, {
+      chainId: t.chainId ?? 0,
+      address,
+      symbol: t.symbol,
+      name: t.name,
+      decimals: t.decimals,
+      logoURI: t.logoURI,
+    })
+  }
+  return { byChainAndSymbol }
+}
+
+const listCache = new Map<string, { fetchedAt: number; list: Promise<IndexedTokenList | null> }>()
 
 /** Fetch a token list with an in-module 1h cache; resolves null on any failure. */
-function fetchTokenList(url: string): Promise<RawTokenList | null> {
+function fetchTokenList(url: string): Promise<IndexedTokenList | null> {
   const cached = listCache.get(url)
   if (cached && Date.now() - cached.fetchedAt < LIST_CACHE_TTL_MS) return cached.list
 
-  const list = fetch(url)
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(LIST_FETCH_TIMEOUT_MS)
+      : undefined
+  const list = fetch(url, signal ? { signal } : undefined)
     .then((res) => (res.ok ? (res.json() as Promise<RawTokenList>) : null))
     .catch(() => null)
     .then((parsed) => {
@@ -74,7 +110,12 @@ function fetchTokenList(url: string): Promise<RawTokenList | null> {
         listCache.delete(url)
         return null
       }
-      return parsed
+      try {
+        return indexTokenList(parsed)
+      } catch {
+        listCache.delete(url)
+        return null
+      }
     })
   listCache.set(url, { fetchedAt: Date.now(), list })
   return list
@@ -97,27 +138,11 @@ export async function findCowToken(params: FindCowTokenParams): Promise<CowToken
   for (const url of listUrls ?? tokenListUrls(chain)) {
     const list = await fetchTokenList(url)
     if (!list) continue
-    const match = list.tokens.find(
-      // CoW's own list omits chainId on some entries (single-chain lists).
-      (t) => (t.chainId === undefined || t.chainId === chain) && t.symbol.toUpperCase() === wanted,
-    )
+    // CoW's own list omits chainId on some entries (single-chain lists).
+    const match =
+      list.byChainAndSymbol.get(`${chain}:${wanted}`) ?? list.byChainAndSymbol.get(`any:${wanted}`)
     if (match) {
-      // Validate/checksum the external address; skip a malformed entry rather
-      // than leak a non-Address string to callers.
-      let address: Address
-      try {
-        address = getAddress(match.address)
-      } catch {
-        continue
-      }
-      return {
-        chainId: chain,
-        address,
-        symbol: match.symbol,
-        name: match.name,
-        decimals: match.decimals,
-        logoURI: match.logoURI,
-      }
+      return { ...match, chainId: chain }
     }
   }
   return null

@@ -128,6 +128,7 @@ export {
   useRiskParameters,
   useRollPosition as useRollPositionHook,
   useSafeMode,
+  useSafeModeDiagnosis,
   useSettleAccumulatedPremia as useSettleAccumulatedPremiaHook,
   useSettlePremiumFrom as useSettlePremiumFromHook,
   useSfpmLpPosition,

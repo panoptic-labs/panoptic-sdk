@@ -375,6 +375,7 @@ export type {
 export type {
   // Account buying power params
   AccountBuyingPower,
+  AccountFunds,
   AccountGreeksCurveResult,
   AccountGreeksResult,
   AccountPremia,
@@ -454,6 +455,7 @@ export type {
   GetRequiredCreditForITMParams,
   GetRiskParametersParams,
   // Safe mode params
+  GetSafeModeDiagnosisParams,
   GetSafeModeParams,
   GetUtilizationParams,
   GuardianLockAuthority,
@@ -483,6 +485,7 @@ export type {
   PositionsWithPremiaResult,
   PositionWithPremia,
   RequiredCreditForITM,
+  SafeModeDiagnosisState,
   TokenInterestShortfall,
   TokenInterestState,
 } from './reads'
@@ -518,6 +521,7 @@ export {
   getAccountBuyingPower,
   // Account reads
   getAccountCollateral,
+  getAccountFunds,
   // Account greeks
   getAccountGreeks,
   // Account trade history
@@ -569,6 +573,7 @@ export {
   getPoolCurrentTick,
   // Pool liquidity
   getPoolLiquidities,
+  getPoolMintBuffer,
   // PanopticQuery utilities
   getPortfolioValue,
   // Position reads
@@ -582,6 +587,7 @@ export {
   getRiskParameters,
   // Safe mode
   getSafeMode,
+  getSafeModeDiagnosis,
   getUtilization,
   getWithdrawalPreview,
   // Checks
@@ -646,6 +652,10 @@ export type {
   StreamiaSnapshot,
 } from './reads'
 export { getStreamiaHistory } from './reads'
+
+// Permissionless pool discovery from factory events
+export type { PanopticFactories, PanopticPoolDeployment, PanopticPoolDeployments } from './reads'
+export { getPanopticPoolDeployments } from './reads'
 
 // Uniswap Fee History (standalone, no Panoptic pool required)
 export type {
@@ -1359,10 +1369,12 @@ export {
   panopticQueryAbi,
   riskEngineAbi,
 } from '../../generated'
-export type { ChainDeployment } from '../../hypoVault/chainDeployments'
+export type { ChainDeployment, ProtocolDeployment } from '../../hypoVault/chainDeployments'
 export {
   getChainDeployment,
+  getProtocolDeployment,
   isSupportedChain,
+  PROTOCOL_CHAIN_IDS,
   requireChainDeployment,
 } from '../../hypoVault/chainDeployments'
 export type { PositionMintProofParams } from './events/mintProof'

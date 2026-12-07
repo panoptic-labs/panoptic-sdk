@@ -4,6 +4,7 @@ import { tickToSqrtPriceX96 } from '../formatters/tick'
 import { getPositionChunkData } from '../sync/chunkTracking'
 import { DEFAULT_VEGOID } from '../tokenId/constants'
 import { decodeTokenId } from '../tokenId/decode'
+import { getTokenIdValidationError } from '../tokenId/validate'
 
 export type FillabilityPosition = {
   tokenId: bigint
@@ -22,6 +23,7 @@ export function isPositionFillable(
 ): boolean {
   try {
     if (position.positionSize <= 0n || position.maxMultiplier === null) return false
+    if (getTokenIdValidationError(position.tokenId) !== null) return false
     const cap = new Decimal(position.maxMultiplier)
     if (!cap.isFinite() || cap.lte(1)) return false
     const [numerator, denominator] = cap.toFraction()

@@ -63,6 +63,7 @@ export {
   useResolveUniswapV4PoolKey,
   useRiskParameters,
   useSafeMode,
+  useSafeModeDiagnosis,
   useScanChunks,
   useSfpmLpPosition,
   useSfpmV3PoolRegistration,

@@ -61,6 +61,7 @@ import {
   getRequiredCreditForITM,
   getRiskParameters,
   getSafeMode,
+  getSafeModeDiagnosis,
   getUniswapV3PoolFromId,
   getUniswapV3PoolInfo,
   getUniswapV3PoolLiquidities,
@@ -281,6 +282,24 @@ export function useSafeMode(poolAddress: Address, options?: QueryOptions) {
       getClientCacheScopeKey(publicClient, clientScope),
     ],
     queryFn: () => getSafeMode({ client: publicClient, poolAddress }),
+    enabled: options?.enabled,
+    refetchInterval: options?.refetchInterval,
+    staleTime: options?.staleTime,
+    gcTime: options?.gcTime,
+  })
+}
+
+/**
+ * React hook for which RiskEngine conditions put a pool in safe mode.
+ */
+export function useSafeModeDiagnosis(poolAddress: Address, options?: QueryOptions) {
+  const { publicClient, chainId, clientScope } = usePanopticContext()
+  return useQuery({
+    queryKey: [
+      ...queryKeys.safeModeDiagnosis(chainId, poolAddress),
+      getClientCacheScopeKey(publicClient, clientScope),
+    ],
+    queryFn: () => getSafeModeDiagnosis({ client: publicClient, poolAddress }),
     enabled: options?.enabled,
     refetchInterval: options?.refetchInterval,
     staleTime: options?.staleTime,

@@ -5,6 +5,7 @@ import {
   MAINNET_CHAIN_ID,
   requireChainDeployment,
   ROBINHOOD_CHAIN_ID,
+  ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES,
   SEPOLIA_CHAIN_ID,
 } from '../chainDeployments'
 import { MainnetLegacyUSDCPLPStrategistLeaves } from '../hypoVaultManagerArtifacts/MainnetLegacyUSDCPLPStrategistLeaves'
@@ -94,7 +95,6 @@ describe('HypoVaultManagerConfigSchema manualTxDefaults', () => {
   })
 
   it('freezes the Robinhood USDG option-selling parameters and policy', () => {
-    const deployment = requireChainDeployment(ROBINHOOD_CHAIN_ID)
     const parsed = HypoVaultManagerConfigSchema.parse(UsdgPlpVaultRobinhoodProdConfig)
     const signatures = ROBINHOOD_USDG_PLP_COMPILED_POOL_POLICY.strategistLeafDefinitions.map(
       ({ functionSignature }) => functionSignature,
@@ -124,7 +124,7 @@ describe('HypoVaultManagerConfigSchema manualTxDefaults', () => {
     })
     expect(parsed.manualTxDefaults?.collateralAllocations).toEqual([
       {
-        trackerAddress: deployment.panoptic.pool.collateralTracker1,
+        trackerAddress: ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker1,
         allocationBps: 10_000,
       },
     ])
@@ -132,8 +132,12 @@ describe('HypoVaultManagerConfigSchema manualTxDefaults', () => {
     expect(signatures.some((signature) => signature.includes('wrap'))).toBe(false)
     expect(signatures).toContain('deposit(uint256,address)')
     expect(signatures).toContain('withdraw(uint256,address,address)')
-    expect(targets).toContain(deployment.panoptic.pool.collateralTracker0.toLowerCase())
-    expect(targets).toContain(deployment.panoptic.pool.collateralTracker1.toLowerCase())
+    expect(targets).toContain(
+      ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker0.toLowerCase(),
+    )
+    expect(targets).toContain(
+      ROBINHOOD_SPY_USDG_5BPS_PANOPTIC_POOL_ADDRESSES.collateralTracker1.toLowerCase(),
+    )
     expect(RobinhoodUSDGPLPStrategistLeaves.metadata.ManageRoot).toBe(
       RobinhoodUSDGPLP5bpsStrategistLeaves.metadata.ManageRoot,
     )

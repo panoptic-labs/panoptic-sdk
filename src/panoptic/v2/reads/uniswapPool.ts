@@ -548,29 +548,28 @@ export async function getUniswapV4PoolInfo(
 
   const _meta = await getBlockMeta({ client })
 
-  // State reads (slot0 + liquidity) batched in one multicall.
-  const [slot0, liquidity] = await client.multicall({
-    allowFailure: false,
-    blockNumber: _meta.blockNumber,
-    contracts: [
-      { address: stateViewAddress, abi: stateViewAbi, functionName: 'getSlot0', args: [poolId] },
-      {
-        address: stateViewAddress,
-        abi: stateViewAbi,
-        functionName: 'getLiquidity',
-        args: [poolId],
-      },
-    ],
-  })
-
-  // ERC20 metadata (skipped for native ETH) batched in a second multicall,
-  // pinned to the same block as the state reads above for consistency.
-  const token0Meta = c0IsNative
-    ? { ...NATIVE_ETH_META }
-    : await readErc20Meta(client, poolKey.currency0, _meta.blockNumber)
-  const token1Meta = c1IsNative
-    ? { ...NATIVE_ETH_META }
-    : await readErc20Meta(client, poolKey.currency1, _meta.blockNumber)
+  // Run slot0/liquidity and non-native ERC20 metadata reads in parallel at the same block.
+  const [[slot0, liquidity], token0Meta, token1Meta] = await Promise.all([
+    client.multicall({
+      allowFailure: false,
+      blockNumber: _meta.blockNumber,
+      contracts: [
+        { address: stateViewAddress, abi: stateViewAbi, functionName: 'getSlot0', args: [poolId] },
+        {
+          address: stateViewAddress,
+          abi: stateViewAbi,
+          functionName: 'getLiquidity',
+          args: [poolId],
+        },
+      ],
+    }),
+    c0IsNative
+      ? Promise.resolve({ ...NATIVE_ETH_META })
+      : readErc20Meta(client, poolKey.currency0, _meta.blockNumber),
+    c1IsNative
+      ? Promise.resolve({ ...NATIVE_ETH_META })
+      : readErc20Meta(client, poolKey.currency1, _meta.blockNumber),
+  ])
 
   return {
     poolId,

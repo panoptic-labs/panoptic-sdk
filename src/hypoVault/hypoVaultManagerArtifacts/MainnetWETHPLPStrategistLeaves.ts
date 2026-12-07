@@ -1,4 +1,8 @@
-import { MAINNET_CHAIN_ID, requireChainDeployment } from '../chainDeployments'
+import {
+  MAINNET_CHAIN_ID,
+  MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES,
+  requireChainDeployment,
+} from '../chainDeployments'
 import { type VaultPoolPolicyEntry, compileVaultPoolPolicy } from './compileVaultPoolPolicy'
 import { createStrategistLeavesArtifact } from './createStrategistLeavesArtifact'
 import {
@@ -14,9 +18,9 @@ if (NEW_POOL_DEPLOYMENT === undefined) {
 
 const VAULT = MAINNET_DEPLOYMENT.hypovault.vaults.wethPlpVault
 const DECODER = MAINNET_DEPLOYMENT.hypovault.core.collateralTrackerDecoderAndSanitizer
-const CURRENT_POOL = MAINNET_DEPLOYMENT.panoptic.pool.panopticPool
-const CURRENT_PO_ETH = MAINNET_DEPLOYMENT.panoptic.pool.collateralTracker0
-const CURRENT_PO_USDC = MAINNET_DEPLOYMENT.panoptic.pool.collateralTracker1
+const CURRENT_POOL = MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES.panopticPool
+const CURRENT_PO_ETH = MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES.collateralTracker0
+const CURRENT_PO_USDC = MAINNET_ETH_USDC_30BPS_V4_PANOPTIC_POOL_ADDRESSES.collateralTracker1
 const NEW_POOL = NEW_POOL_DEPLOYMENT.panopticPool
 const NEW_PO_USDC = NEW_POOL_DEPLOYMENT.collateralTracker0
 const NEW_PO_WETH = NEW_POOL_DEPLOYMENT.collateralTracker1
