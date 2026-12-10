@@ -18,6 +18,7 @@ import { InvalidHistoryRangeError } from '../errors/sdk'
 import type { BlockMeta } from '../types'
 import type { PoolVersionConfig } from '../types/poolConfig'
 import type { StreamiaLeg } from '../types/streamia'
+import { feesFromFeeGrowthDelta } from './uniswapLpPosition'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -120,6 +121,123 @@ export async function getUniswapFeeHistory(
   })
 
   return { snapshots, _meta }
+}
+
+/** Liquidity a position holds from `blockNumber` until the next entry. */
+export interface LiquidityScheduleEntry {
+  blockNumber: bigint
+  liquidity: bigint
+}
+
+/** Parameters for getUniswapLpFeeHistory. */
+export interface GetUniswapLpFeeHistoryParams {
+  client: PublicClient
+  poolConfig: PoolVersionConfig
+  tickLower: number
+  tickUpper: number
+  /** Held liquidity after each change, ascending by block; the first entry opens the position. */
+  schedule: readonly LiquidityScheduleEntry[]
+  /** Blocks to snapshot, ascending. */
+  blockNumbers: readonly bigint[]
+}
+
+/**
+ * Fees one range position earned while its liquidity changed over time. Each held span
+ * contributes its liquidity times the range's fee growth over the part of the span before the
+ * snapshot, so fees are cumulative from the schedule's first entry (zero before it). State is read
+ * at the end of each change block, so fees earned inside that block are attributed to the
+ * liquidity held after it. A span that empties the position ends one block early: emptying can
+ * clear the range's ticks, and with them the fee-growth state the span is measured against.
+ */
+export async function getUniswapLpFeeHistory(
+  params: GetUniswapLpFeeHistoryParams,
+): Promise<UniswapFeeHistoryResult> {
+  const { client, poolConfig, tickLower, tickUpper, blockNumbers } = params
+  if (tickLower >= tickUpper) {
+    throw new InvalidHistoryRangeError(
+      `tickLower (${tickLower}) must be < tickUpper (${tickUpper})`,
+    )
+  }
+  const spans = toLiquiditySpans(params.schedule)
+  const lastSample = blockNumbers.at(-1)
+  const reads = [
+    ...new Set(
+      [...spans.flatMap((span) => [span.start, span.end ?? span.start]), ...blockNumbers]
+        .filter((block) => lastSample === undefined || block <= lastSample)
+        .map(String),
+    ),
+  ].map(BigInt)
+  const [blockData, blockMetadata, _meta] = await Promise.all([
+    fetchUniswapFeeData(
+      client,
+      reads,
+      [{ lowerTick: tickLower, upperTick: tickUpper, liquidity: 1n }],
+      poolConfig,
+    ),
+    Promise.all(blockNumbers.map((blockNumber) => getBlockMeta({ client, blockNumber }))),
+    getBlockMeta({ client }),
+  ])
+  const growthAt = new Map(
+    reads.map((block, i) => {
+      const growth = feeGrowthInsideX128(blockData[i], tickLower, tickUpper)
+      if (growth == null) throw new InvalidHistoryRangeError('Range ticks were not read')
+      return [block, { data: blockData[i], growth }] as const
+    }),
+  )
+  const read = (block: bigint) => {
+    const found = growthAt.get(block)
+    if (found == null) throw new InvalidHistoryRangeError(`Block ${block} was not read`)
+    return found
+  }
+
+  const snapshots = blockNumbers.map((block, i): UniswapFeeSnapshot => {
+    let token0 = 0n
+    let token1 = 0n
+    for (const span of spans) {
+      if (span.start >= block) break
+      const end = span.end === undefined || span.end > block ? block : span.end
+      const from = read(span.start).growth
+      const to = read(end).growth
+      token0 += feesFromFeeGrowthDelta(
+        to.feeGrowthInside0X128,
+        from.feeGrowthInside0X128,
+        span.liquidity,
+      )
+      token1 += feesFromFeeGrowthDelta(
+        to.feeGrowthInside1X128,
+        from.feeGrowthInside1X128,
+        span.liquidity,
+      )
+    }
+    const { data } = read(block)
+    return {
+      blockNumber: blockMetadata[i].blockNumber,
+      blockTimestamp: blockMetadata[i].blockTimestamp,
+      currentTick: data.currentTick,
+      sqrtPriceX96: data.sqrtPriceX96,
+      fees: { token0, token1 },
+    }
+  })
+  return { snapshots, _meta }
+}
+
+/**
+ * Non-empty held spans; several changes in one block collapse to the last one, except that a
+ * block which empties the position at any point still ends the span before it a block early.
+ */
+function toLiquiditySpans(schedule: readonly LiquidityScheduleEntry[]) {
+  const byBlock = new Map<bigint, { liquidity: bigint; emptied: boolean }>()
+  for (const entry of schedule) {
+    const emptied = byBlock.get(entry.blockNumber)?.emptied === true || entry.liquidity <= 0n
+    byBlock.set(entry.blockNumber, { liquidity: entry.liquidity, emptied })
+  }
+  const entries = [...byBlock].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return entries.flatMap(([start, { liquidity }], i) => {
+    if (liquidity <= 0n) return []
+    const next = entries[i + 1]
+    const end = next === undefined ? undefined : next[1].emptied ? next[0] - 1n : next[0]
+    return [{ start, end, liquidity }]
+  })
 }
 
 // ── Internals (also used by streamiaHistory) ─────────────────────────

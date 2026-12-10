@@ -73,6 +73,7 @@ export {
   useTrackedPositionIds,
   useTradeHistory,
   useUniswapFeeHistory,
+  useUniswapLpFeeHistory,
   useUniswapV3PoolInfo,
   useUniswapV3PoolLiquidities,
   useUniswapV4PoolBasicState,

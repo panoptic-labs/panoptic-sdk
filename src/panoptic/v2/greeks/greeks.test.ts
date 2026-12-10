@@ -956,6 +956,114 @@ describe('greeks module', () => {
     it('swapAtMint undefined is unaffected (credit contributes debt-only 0)', () => {
       expect(value([put, credit], undefined)).toBe(value([put], undefined))
     })
+
+    it('same-sign loan on an ITM short call is not inflated by the call ITM', () => {
+      for (const isAssetToken0 of [true, false]) {
+        const idx = isAssetToken0 ? 0n : 1n
+        const callTokenType = isAssetToken0 ? 0n : 1n
+        // Strike below mint in quote terms → ITM short call.
+        const signedMintTick = isAssetToken0 ? mintTick : -mintTick
+        const signedCurrentTick = isAssetToken0 ? currentTick : -currentTick
+        const callStrike = isAssetToken0 ? mintTick - 3000n : -mintTick + 3000n
+        const shortCall = mkLeg({
+          index: 0n,
+          asset: idx,
+          isLong: false,
+          tokenType: callTokenType,
+          strike: callStrike,
+          width: 60n,
+        })
+        const assetLoan = mkLeg({
+          index: 1n,
+          asset: 1n - callTokenType,
+          isLong: false,
+          tokenType: callTokenType,
+          strike: 0n,
+          width: 0n,
+        })
+
+        const callOnly = calculatePositionValue({
+          legs: [shortCall],
+          currentTick: signedCurrentTick,
+          mintTick: signedMintTick,
+          positionSize,
+          poolTickSpacing,
+          assetIndex: idx,
+          swapAtMint: true,
+        })
+        const loanOnly = calculatePositionValue({
+          legs: [assetLoan],
+          currentTick: signedCurrentTick,
+          mintTick: signedMintTick,
+          positionSize,
+          poolTickSpacing,
+          assetIndex: idx,
+          swapAtMint: true,
+        })
+        const combined = calculatePositionValue({
+          legs: [shortCall, assetLoan],
+          currentTick: signedCurrentTick,
+          mintTick: signedMintTick,
+          positionSize,
+          poolTickSpacing,
+          assetIndex: idx,
+          swapAtMint: true,
+        })
+
+        expect(loanOnly).toBeLessThan(0n)
+        expect(combined).toBe(callOnly + loanOnly)
+      }
+    })
+
+    it('width=0 leg does not falsely flip an ITM single-leg call into definedRisk', () => {
+      const itmLongCall = mkLeg({
+        index: 0n,
+        asset: 0n,
+        isLong: true,
+        tokenType: 0n,
+        strike: mintTick - 3000n,
+        width: 60n,
+      })
+      const assetLoan = mkLeg({
+        index: 1n,
+        asset: 1n,
+        isLong: false,
+        tokenType: 0n,
+        strike: 0n,
+        width: 0n,
+      })
+
+      // Under Cover (swapAtMint=false), the loan itself contributes 0, so the combined
+      // payoff must exactly equal the plain ITM long call.
+      expect(value([itmLongCall, assetLoan], false)).toBe(value([itmLongCall], false))
+
+      // calculatePositionDelta must likewise ignore width=0 legs when classifying definedRisk.
+      const callDelta = calculatePositionDelta({
+        legs: [itmLongCall],
+        currentTick,
+        mintTick,
+        positionSize,
+        poolTickSpacing,
+        assetIndex,
+      })
+      const loanDelta = calculatePositionDelta({
+        legs: [assetLoan],
+        currentTick,
+        mintTick,
+        positionSize,
+        poolTickSpacing,
+        assetIndex,
+      })
+      const combinedDelta = calculatePositionDelta({
+        legs: [itmLongCall, assetLoan],
+        currentTick,
+        mintTick,
+        positionSize,
+        poolTickSpacing,
+        assetIndex,
+      })
+      expect(combinedDelta).toBe(callDelta + loanDelta)
+    })
   })
 
   describe('true loans (leg.width === 0n) delta', () => {

@@ -1,3 +1,4 @@
+import { tickToSqrtPriceX96 } from '../formatters/tick'
 import { type MintBufferRatio, applyMintBuffer, DEFAULT_MINT_BUFFER } from '../reads/mintBuffer'
 import { isEarnCoveredCallTokenId, isUpfrontCoveredCallTokenId } from './coveredCall'
 import { decodeTokenId } from './decode'
@@ -194,4 +195,31 @@ export function allocateCoveredCallCollateral({
       additionalAssetRequired: total - available,
     }
   })
+}
+
+/**
+ * Whether a covered call's uncovered asset is made up by the premium it has accrued but not
+ * settled. Both premium tokens and the gap are valued in the quote token at `tick`; premium owed
+ * by the call (negative) never counts toward coverage.
+ */
+export function isCoveredByAccruedPremium({
+  uncoveredAsset,
+  accruedAsset,
+  accruedQuote,
+  tick,
+  assetIdx,
+}: {
+  uncoveredAsset: bigint
+  accruedAsset: bigint
+  accruedQuote: bigint
+  tick: bigint
+  assetIdx: 0n | 1n
+}): boolean {
+  if (uncoveredAsset <= 0n) return true
+  const earned = (amount: bigint) => (amount > 0n ? amount : 0n)
+  // Compared in X192 fixed point: dividing first could round a dust gap's value down to zero.
+  const sqrt = tickToSqrtPriceX96(assetIdx === 0n ? tick : -tick)
+  const price = sqrt * sqrt
+  const premiumX192 = earned(accruedAsset) * price + (earned(accruedQuote) << 192n)
+  return premiumX192 >= uncoveredAsset * price
 }

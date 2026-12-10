@@ -362,12 +362,15 @@ export {
 // Uniswap fee history (standalone, no Panoptic pool required)
 export {
   type GetUniswapFeeHistoryParams,
+  type GetUniswapLpFeeHistoryParams,
+  type LiquidityScheduleEntry,
   type UniswapBlockData,
   type UniswapFeeHistoryResult,
   type UniswapFeeSnapshot,
   feeGrowthInsideX128,
   fetchUniswapFeeData,
   getUniswapFeeHistory,
+  getUniswapLpFeeHistory,
 } from './uniswapFeeHistory'
 
 // Direct Uniswap V3 pool reads (no Panoptic deployment required)

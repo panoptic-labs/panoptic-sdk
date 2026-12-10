@@ -709,7 +709,7 @@ export function calculatePositionValue(input: PositionGreeksInput): bigint {
 /** Prepare mint-time invariants once for an arbitrary series of valuation ticks. */
 export function preparePositionValue(input: Omit<PositionGreeksInput, 'currentTick'>) {
   const { legs, mintTick, positionSize, poolTickSpacing, assetIndex, swapAtMint } = input
-  const definedRisk = isDefinedRisk(legs)
+  const definedRisk = isDefinedRisk(legs.filter((l) => l.width !== 0n))
 
   // Fast path: without swapAtMint there is no width=0 net-payoff (delta/greeks aggregation),
   // so no ITM netting is needed — value each leg independently.
@@ -762,12 +762,22 @@ export function preparePositionValue(input: Omit<PositionGreeksInput, 'currentTi
       if (leg.width === 0n) {
         const isAssetToken0 = resolveAssetDirection(leg, assetIndex)
         const borrowsAsset = isCall(leg.tokenType, isAssetToken0)
-        const offset = borrowsAsset ? assetItmPool : numeraireItmPool
-        if (borrowsAsset) assetItmPool = 0n
-        else numeraireItmPool = 0n
         const qCurrentTick = quoteTick(currentTick, isAssetToken0)
         const qMintTick = quoteTick(mintTick, isAssetToken0)
         const m = leg.isLong ? -(positionSize * leg.optionRatio) : positionSize * leg.optionRatio
+        const notional = computeWidth0Notional(leg, m)
+        const pool = borrowsAsset ? assetItmPool : numeraireItmPool
+        // Only net when the pool opposes the leg's notional (ITM-neutralizing leg);
+        // same-sign user loans/credits must keep their full notional.
+        let offset = 0n
+        if ((notional > 0n && pool < 0n) || (notional < 0n && pool > 0n)) {
+          const absNotional = notional < 0n ? -notional : notional
+          const absPool = pool < 0n ? -pool : pool
+          const consumed = absNotional < absPool ? absNotional : absPool
+          offset = pool > 0n ? consumed : -consumed
+          if (borrowsAsset) assetItmPool -= offset
+          else numeraireItmPool -= offset
+        }
         sum += getLegNetValueWidth0(
           leg,
           m,
@@ -807,7 +817,7 @@ export function calculatePositionValues(
  */
 export function calculatePositionDelta(input: PositionGreeksInput): bigint {
   const { legs, currentTick, mintTick, positionSize, poolTickSpacing, assetIndex } = input
-  const definedRisk = isDefinedRisk(legs)
+  const definedRisk = isDefinedRisk(legs.filter((l) => l.width !== 0n))
 
   return legs.reduce(
     (sum, leg) =>

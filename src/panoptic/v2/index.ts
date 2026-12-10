@@ -660,11 +660,18 @@ export { getPanopticPoolDeployments } from './reads'
 // Uniswap Fee History (standalone, no Panoptic pool required)
 export type {
   GetUniswapFeeHistoryParams,
+  GetUniswapLpFeeHistoryParams,
+  LiquidityScheduleEntry,
   UniswapBlockData,
   UniswapFeeHistoryResult,
   UniswapFeeSnapshot,
 } from './reads'
-export { feeGrowthInsideX128, fetchUniswapFeeData, getUniswapFeeHistory } from './reads'
+export {
+  feeGrowthInsideX128,
+  fetchUniswapFeeData,
+  getUniswapFeeHistory,
+  getUniswapLpFeeHistory,
+} from './reads'
 
 // Price History (historical tick + sqrtPriceX96)
 export type { GetPriceHistoryParams, PriceHistoryResult, PriceSnapshot } from './reads'
@@ -1458,11 +1465,13 @@ export {
 export { getEarnCoveredCallCloseSummary } from './tokenId/coveredCallCloseSummary'
 export { projectCoveredCallFees } from './tokenId/coveredCallFeeProjection'
 export { getCoveredCallPerformance } from './tokenId/coveredCallPerformance'
+export { inferPipsFeeBaseline, projectCoveredCallPips } from './tokenId/coveredCallPipsProjection'
 export {
   type SellCollateralCurve,
   allocateCoveredCallCollateral,
   estimateCoveredCallLocks,
   getEarnCollateralFunding,
+  isCoveredByAccruedPremium,
 } from './tokenId/coveredCallPortfolio'
 export {
   type CoveredCallResizeDispatch,

@@ -13,6 +13,7 @@ import {
   feeGrowthInsideX128,
   fetchUniswapFeeData,
   getUniswapFeeHistory,
+  getUniswapLpFeeHistory,
 } from './uniswapFeeHistory'
 import { feesFromFeeGrowthDelta } from './uniswapLpPosition'
 
@@ -240,4 +241,79 @@ describe('fetchUniswapFeeData', () => {
       expect(multicall).toHaveBeenCalledWith(expect.objectContaining({ deployless }))
     },
   )
+})
+
+describe('getUniswapLpFeeHistory', () => {
+  const Q128 = 1n << 128n
+  // In range with zero outside growth, so fee growth inside equals the global: one unit per block.
+  const client = {
+    multicall: vi
+      .fn()
+      .mockImplementation(({ blockNumber }: { blockNumber: bigint }) =>
+        Promise.resolve([
+          [0n, 150, 0, 0, 0, 0, true],
+          blockNumber * Q128,
+          blockNumber * 2n * Q128,
+          [0n, 0n, 0n, 0n, 0n, 0n, 0, false],
+          [0n, 0n, 0n, 0n, 0n, 0n, 0, false],
+        ]),
+      ),
+    getBlock: vi
+      .fn()
+      .mockImplementation(({ blockNumber }: { blockNumber?: bigint }) =>
+        Promise.resolve({ ...MOCK_BLOCK, number: blockNumber ?? 1000n }),
+      ),
+  } as unknown as PublicClient
+
+  it('weights each span of held liquidity by its own fee growth', async () => {
+    const result = await getUniswapLpFeeHistory({
+      client,
+      poolConfig: { version: 'v3', poolAddress: UNI_POOL },
+      tickLower: 100,
+      tickUpper: 200,
+      schedule: [
+        { blockNumber: 10n, liquidity: 2n },
+        { blockNumber: 20n, liquidity: 1n },
+        // A later change in the same block supersedes the earlier one.
+        { blockNumber: 20n, liquidity: 5n },
+        { blockNumber: 30n, liquidity: 0n },
+      ],
+      blockNumbers: [5n, 15n, 25n, 40n],
+    })
+    // The emptying span ends a block early (block 29), since emptying can clear the range's ticks.
+    expect(result.snapshots.map((snapshot) => snapshot.fees.token0)).toEqual([0n, 10n, 45n, 65n])
+    expect(result.snapshots.map((snapshot) => snapshot.fees.token1)).toEqual([0n, 20n, 90n, 130n])
+    expect(result.snapshots.map((snapshot) => snapshot.blockNumber)).toEqual([5n, 15n, 25n, 40n])
+  })
+
+  it('ends a span a block early when its block empties the position before refilling it', async () => {
+    const result = await getUniswapLpFeeHistory({
+      client,
+      poolConfig: { version: 'v3', poolAddress: UNI_POOL },
+      tickLower: 100,
+      tickUpper: 200,
+      schedule: [
+        { blockNumber: 10n, liquidity: 2n },
+        { blockNumber: 20n, liquidity: 0n },
+        { blockNumber: 20n, liquidity: 5n },
+        { blockNumber: 30n, liquidity: 0n },
+      ],
+      blockNumbers: [25n, 40n],
+    })
+    // 10..19 at 2, then 20..25 and 20..29 at 5.
+    expect(result.snapshots.map((snapshot) => snapshot.fees.token0)).toEqual([43n, 63n])
+  })
+
+  it('rejects an empty range', async () => {
+    await expect(
+      getUniswapLpFeeHistory({
+        client,
+        poolConfig: { version: 'v3', poolAddress: UNI_POOL },
+        tickLower: 200,
+        tickUpper: 200,
+        schedule: [],
+        blockNumbers: [1n],
+      }),
+    ).rejects.toThrow()
+  })
 })

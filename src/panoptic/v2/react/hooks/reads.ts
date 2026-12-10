@@ -87,7 +87,11 @@ import { getPriceHistory } from '../../reads/priceHistory'
 import { optimizeTokenIdRiskPartners } from '../../reads/queryUtils'
 import type { StreamiaLeg } from '../../reads/streamiaHistory'
 import { getStreamiaHistory } from '../../reads/streamiaHistory'
-import { getUniswapFeeHistory } from '../../reads/uniswapFeeHistory'
+import {
+  type LiquidityScheduleEntry,
+  getUniswapFeeHistory,
+  getUniswapLpFeeHistory,
+} from '../../reads/uniswapFeeHistory'
 import { type GetSfpmLpPositionParams, getSfpmLpPosition } from '../../sfpmLp'
 import { type FetchSfpmV3PoolIdParams, fetchSfpmV3PoolId } from '../../sfpmSwap'
 import {
@@ -2067,6 +2071,76 @@ export function useUniswapFeeHistory(
       return getUniswapFeeHistory({ client: publicClient, blockNumbers, legs, poolConfig })
     },
     enabled: (options?.enabled ?? true) && timeRange.points > 0 && legs.length > 0,
+    staleTime: options?.staleTime,
+    gcTime: options?.gcTime ?? 60 * 60_000,
+    refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+}
+
+/**
+ * Hook to fetch the fees one range position earned while its liquidity changed over time,
+ * cumulative from the schedule's first entry. Snapshots interpolate `timeRange` and always
+ * include every schedule block inside it.
+ *
+ * @param position - The range and its held-liquidity schedule; undefined disables the query
+ * @param poolConfig - Pool version config (V3 pool address or V4 StateView + poolId)
+ * @param timeRange - Time range specification (timestamps or blocks)
+ * @param options - Query options (enabled, refetchInterval, staleTime, gcTime)
+ */
+export function useUniswapLpFeeHistory(
+  position:
+    | { tickLower: number; tickUpper: number; schedule: readonly LiquidityScheduleEntry[] }
+    | undefined,
+  poolConfig: PoolVersionConfig,
+  timeRange: PriceHistoryTimeRange,
+  options?: QueryOptions,
+) {
+  const { publicClient, chainId, clientScope } = usePanopticContext()
+  const poolKey = poolConfig.version === 'v3' ? poolConfig.poolAddress : poolConfig.poolId
+  const rangeHash = buildRangeHash(timeRange)
+  const positionKey =
+    position === undefined
+      ? null
+      : `${position.tickLower}:${position.tickUpper}:${position.schedule
+          .map((entry) => `${entry.blockNumber}@${entry.liquidity}`)
+          .join(',')}`
+
+  return useQuery({
+    // rangeHash serializes timeRange; poolKey serializes poolConfig; positionKey serializes position
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryKey: [
+      ...queryKeys.uniswapFeeHistory(chainId, poolKey, rangeHash),
+      getClientCacheScopeKey(publicClient, clientScope),
+      'schedule',
+      poolConfig.version === 'v4' ? poolConfig.stateViewAddress : null,
+      positionKey,
+    ],
+    queryFn: async () => {
+      if (position === undefined) throw new Error('Position is required')
+      const { startBlock, endBlock } = await resolveTimeRange(publicClient, timeRange)
+      const pins = [
+        ...(timeRange.pinnedBlocks ?? []),
+        ...position.schedule.map((entry) => entry.blockNumber),
+      ].filter((block) => block >= startBlock && block <= endBlock)
+      const blockNumbers = [
+        ...new Set(
+          [...interpolateBlocks(startBlock, endBlock, timeRange.points), ...pins].map(String),
+        ),
+      ]
+        .map(BigInt)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      return getUniswapLpFeeHistory({
+        client: publicClient,
+        poolConfig,
+        tickLower: position.tickLower,
+        tickUpper: position.tickUpper,
+        schedule: position.schedule,
+        blockNumbers,
+      })
+    },
+    enabled: (options?.enabled ?? true) && timeRange.points > 0 && position !== undefined,
     staleTime: options?.staleTime,
     gcTime: options?.gcTime ?? 60 * 60_000,
     refetchInterval: options?.refetchInterval ?? false,

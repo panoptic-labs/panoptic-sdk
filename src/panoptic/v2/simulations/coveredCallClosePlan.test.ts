@@ -1,6 +1,7 @@
-import type { PublicClient } from 'viem'
+import { type Hex, type PublicClient, decodeFunctionData } from 'viem'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { panopticPoolV2Abi } from '../../../generated'
 import {
   AccountInsolventError,
   InputListFailError,
@@ -22,12 +23,14 @@ import {
 import type { DispatchIntent } from './creditWrap'
 import { simulateDispatch } from './simulateDispatch'
 import { simulateSettlePremiumBatch } from './simulateSettlePremiumBatch'
+import { simulateWithTokenFlow } from './tokenFlow'
 
 vi.mock('../reads/pool', () => ({ getPool: vi.fn() }))
 vi.mock('../reads/positionSizes', () => ({ getCurrentPositionSizes: vi.fn() }))
 vi.mock('./simulateDispatch', () => ({ simulateDispatch: vi.fn() }))
 vi.mock('./simulateSettlePremiumBatch', () => ({ simulateSettlePremiumBatch: vi.fn() }))
 vi.mock('../sync/getTrackedPositionIds', () => ({ getOpenPositionIds: vi.fn() }))
+vi.mock('./tokenFlow', () => ({ simulateWithTokenFlow: vi.fn() }))
 
 const POOL_ID = 60n << 48n
 const TICK_SPACING = 60n
@@ -232,6 +235,64 @@ describe('planCoveredCallClose', () => {
       expect(vi.mocked(simulateDispatch).mock.calls[1]?.[0].settleSequence).toEqual(
         close.settleSequence,
       )
+    })
+
+    const measured = (delta: [bigint, bigint]) =>
+      ({ success: true, tokenFlow: flow([10_000n, 10_000n], delta) }) as Awaited<
+        ReturnType<typeof simulateWithTokenFlow>
+      >
+
+    it('measures the force-exercise fee the buyers are paid', async () => {
+      vi.mocked(simulateWithTokenFlow)
+        .mockReset()
+        .mockResolvedValueOnce(measured([-30n, -5n]))
+      vi.mocked(simulateDispatch)
+        .mockResolvedValueOnce(failure(new NotEnoughLiquidityInChunkError()))
+        .mockResolvedValueOnce(result(burnAbove))
+      const close = await exercisePlan().close
+      if (!close.available) throw new Error(close.detail)
+      expect(close.exerciseFees).toEqual({ fee0: 30n, fee1: 5n })
+      expect(vi.mocked(simulateWithTokenFlow).mock.calls[0]?.[0].blockNumber).toBe(123n)
+    })
+
+    it('leaves the funding swap out of the force-exercise fee', async () => {
+      vi.mocked(simulateWithTokenFlow)
+        .mockReset()
+        .mockResolvedValueOnce(measured([-530n, 971n]))
+        .mockResolvedValueOnce(measured([-500n, 1_011n]))
+      vi.mocked(simulateDispatch)
+        .mockResolvedValueOnce(failure(new NotEnoughLiquidityInChunkError()))
+        .mockResolvedValueOnce(failure(new NotEnoughTokensError(TOKEN1, 1_000n, 0n)))
+        .mockResolvedValueOnce(result(burnAbove))
+      const close = await exercisePlan().close
+      if (!close.available) throw new Error(close.detail)
+      expect(close.exerciseFees).toEqual({ fee0: 30n, fee1: 40n })
+      // The fee is the whole sequence less its funding dispatch alone.
+      const inner = (call: number) => {
+        const outer = decodeFunctionData({
+          abi: panopticPoolV2Abi,
+          data: vi.mocked(simulateWithTokenFlow).mock.calls[call]?.[0].callData ?? '0x',
+        })
+        expect(outer.functionName).toBe('multicall')
+        return (outer.args?.[0] as readonly Hex[]).map(
+          (data) => decodeFunctionData({ abi: panopticPoolV2Abi, data }).functionName,
+        )
+      }
+      expect(inner(0)).toEqual(['dispatch', 'dispatchFrom'])
+      expect(inner(1)).toEqual(['dispatch'])
+    })
+
+    it('still closes when the force-exercise fee cannot be measured', async () => {
+      vi.mocked(simulateWithTokenFlow)
+        .mockReset()
+        .mockResolvedValueOnce({ success: false, error: 'reverted' } as Awaited<
+          ReturnType<typeof simulateWithTokenFlow>
+        >)
+      vi.mocked(simulateDispatch)
+        .mockResolvedValueOnce(failure(new NotEnoughLiquidityInChunkError()))
+        .mockResolvedValueOnce(result(burnAbove))
+      const close = await exercisePlan().close
+      expect(close.available && close.exerciseFees).toBeUndefined()
     })
 
     it('swaps for the token the exercise fees are short of', async () => {

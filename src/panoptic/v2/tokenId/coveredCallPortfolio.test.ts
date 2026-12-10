@@ -6,6 +6,7 @@ import {
   allocateCoveredCallCollateral,
   estimateCoveredCallLocks,
   getEarnCollateralFunding,
+  isCoveredByAccruedPremium,
 } from './coveredCallPortfolio'
 
 const call = (asset: bigint, ratio = 1n, strike = 0n) =>
@@ -484,5 +485,53 @@ describe('Covered call locks from chain data', () => {
       curve,
     })
     expect(locks.size).toBe(0)
+  })
+})
+
+describe('isCoveredByAccruedPremium', () => {
+  // At tick ±6932 one asset unit is worth 2.000036 quote units in either token ordering.
+  it.each([
+    [0n as const, 6932n],
+    [1n as const, -6932n],
+  ])('values the gap and premium in the quote token (asset %s)', (assetIdx, tick) => {
+    const covered = (accruedAsset: bigint, accruedQuote: bigint) =>
+      isCoveredByAccruedPremium({
+        uncoveredAsset: 1_000n,
+        accruedAsset,
+        accruedQuote,
+        tick,
+        assetIdx,
+      })
+    expect(covered(1_000n, 0n)).toBe(true)
+    expect(covered(999n, 0n)).toBe(false)
+    // 1000 asset units are worth 2000.04 quote units here.
+    expect(covered(0n, 2_001n)).toBe(true)
+    expect(covered(0n, 2_000n)).toBe(false)
+    expect(covered(500n, 1_001n)).toBe(true)
+    expect(covered(500n, 1_000n)).toBe(false)
+  })
+
+  it('does not let a gap worth less than one quote unit pass without premium', () => {
+    // At tick -6932 one asset unit is worth about half a quote unit, which rounds to zero.
+    const dust = { uncoveredAsset: 1n, tick: -6932n, assetIdx: 0n as const }
+    expect(isCoveredByAccruedPremium({ ...dust, accruedAsset: 0n, accruedQuote: 0n })).toBe(false)
+    expect(isCoveredByAccruedPremium({ ...dust, accruedAsset: 0n, accruedQuote: 1n })).toBe(true)
+    expect(isCoveredByAccruedPremium({ ...dust, accruedAsset: 1n, accruedQuote: 0n })).toBe(true)
+  })
+
+  it('treats a covered call as covered and never counts premium the call owes', () => {
+    const base = { accruedQuote: 0n, tick: 0n, assetIdx: 0n as const }
+    expect(isCoveredByAccruedPremium({ ...base, uncoveredAsset: 0n, accruedAsset: 0n })).toBe(true)
+    expect(
+      isCoveredByAccruedPremium({
+        ...base,
+        uncoveredAsset: 10n,
+        accruedAsset: 20n,
+        accruedQuote: -15n,
+      }),
+    ).toBe(true)
+    expect(isCoveredByAccruedPremium({ ...base, uncoveredAsset: 10n, accruedAsset: -20n })).toBe(
+      false,
+    )
   })
 })

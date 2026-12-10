@@ -4,8 +4,9 @@
  * @module v2/simulations/coveredCallClosePlan
  */
 
-import { type Address, type PublicClient, getAddress } from 'viem'
+import { type Address, type PublicClient, encodeFunctionData, getAddress } from 'viem'
 
+import { panopticPoolV2Abi } from '../../../generated'
 import type { PanopticError } from '../errors'
 import { tickLimits } from '../formatters/tick'
 import { getLegLiquidityRange } from '../greeks/legLiquidity'
@@ -16,11 +17,16 @@ import { isEarnCoveredCallTokenId, isUpfrontCoveredCallTokenId } from '../tokenI
 import { decodeTokenId } from '../tokenId/decode'
 import type { BlockMeta, TokenFlow } from '../types'
 import { buildUniqueCredit, isInputListFailError } from '../writes/loanUtils'
-import type { SettleSequenceCallsParams, SettleSequenceTarget } from '../writes/settleSequence'
+import {
+  type SettleSequenceCallsParams,
+  type SettleSequenceTarget,
+  buildSettleSequenceCalls,
+} from '../writes/settleSequence'
 import { type DispatchIntent, buildCreditWrappedDispatch } from './creditWrap'
 import { revertedWith } from './revertReason'
 import { simulateDispatch } from './simulateDispatch'
 import { simulateSettlePremiumBatch } from './simulateSettlePremiumBatch'
+import { simulateWithTokenFlow } from './tokenFlow'
 import { getNotEnoughTokensError } from './tokenShortfallRecovery'
 
 /**
@@ -86,6 +92,11 @@ export type CoveredCallClosePlan =
       settleSequence?: CoveredCallCloseSequence
       /** The token the funding swap sources before the exercises, and how much. */
       fundingSwap?: { tokenIndex: 0n | 1n; amountOut: bigint }
+      /**
+       * What force exercising the buyers costs the account, per token, excluding the funding
+       * swap; absent when no buyer is exercised or the cost could not be measured.
+       */
+      exerciseFees?: { fee0: bigint; fee1: bigint }
       /** Streamia the settles collect from buyers before the burn, and from how many. */
       settledPremium?: { count: number; premium0: bigint; premium1: bigint }
       /** Buyers whose owed streamia could not be settled, and is forfeited by the close. */
@@ -481,6 +492,13 @@ export async function planCoveredCallClose(
   }
   if (!plain.success) return failed(plain.error)
   if (plain.tokenFlow === undefined) return failed()
+  const exerciseFees = await measureExerciseFees({
+    client,
+    poolAddress,
+    account,
+    sequence: settleSequence,
+    blockNumber,
+  })
 
   const assetIdx = decodeTokenId(tokenId).legs.some((leg) => leg.asset === 1n) ? 1n : 0n
   const positions = existingPositionIds.map((id, index) => ({
@@ -517,6 +535,7 @@ export async function planCoveredCallClose(
     dispatch: burn,
     settleSequence,
     fundingSwap,
+    exerciseFees,
     settledPremium,
     forfeitedBuyers,
     settledTo: 'native',
@@ -577,6 +596,7 @@ export async function planCoveredCallClose(
         dispatch,
         settleSequence,
         fundingSwap,
+        exerciseFees,
         settledPremium,
         forfeitedBuyers,
         settledTo,
@@ -595,4 +615,54 @@ export async function planCoveredCallClose(
     if (amountIn === 0n) return nothingToSell
   }
   return sweepFailed(lastError)
+}
+
+/**
+ * The exercise fees a close sequence pays, measured on the account's collateral: the whole
+ * sequence, less its funding swap alone. Undefined when nothing is exercised or a measurement
+ * fails, which leaves the close itself unaffected.
+ */
+async function measureExerciseFees({
+  client,
+  poolAddress,
+  account,
+  sequence,
+  blockNumber,
+}: {
+  client: PublicClient
+  poolAddress: Address
+  account: Address
+  sequence: CoveredCallCloseSequence | undefined
+  blockNumber: bigint
+}): Promise<{ fee0: bigint; fee1: bigint } | undefined> {
+  if (!sequence?.targets.some((target) => target.exercise)) return undefined
+  const flowOf = async (calls: CoveredCallCloseSequence) => {
+    const result = await simulateWithTokenFlow({
+      client,
+      poolAddress,
+      user: account,
+      callData: encodeFunctionData({
+        abi: panopticPoolV2Abi,
+        functionName: 'multicall',
+        args: [buildSettleSequenceCalls(calls)],
+      }),
+      blockNumber,
+      estimateGas: false,
+    })
+    return result.success ? result.tokenFlow : undefined
+  }
+  try {
+    const [all, funding] = await Promise.all([
+      flowOf(sequence),
+      sequence.leadingDispatch === undefined
+        ? { delta0: 0n, delta1: 0n }
+        : flowOf({ ...sequence, targets: [] }),
+    ])
+    if (all === undefined || funding === undefined) return undefined
+    const fee0 = funding.delta0 - all.delta0
+    const fee1 = funding.delta1 - all.delta1
+    return { fee0: fee0 > 0n ? fee0 : 0n, fee1: fee1 > 0n ? fee1 : 0n }
+  } catch {
+    return undefined
+  }
 }

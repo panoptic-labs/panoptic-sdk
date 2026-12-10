@@ -32,6 +32,22 @@ const input = { url: 'https://example.com/graphql', positionId: 'v3-1' }
 afterEach(() => vi.restoreAllMocks())
 
 describe('LP event history', () => {
+  it('accepts v4 collects without a recipient and marks their amounts unknown', async () => {
+    vi.spyOn(GraphQLClient.prototype, 'request').mockResolvedValueOnce({
+      ...page([change(1)], [{ ...raw(2), recipient: null }] as never),
+      uniswapLpPosition: {
+        version: 4,
+        liquidity: '1',
+        liquidityChanges: [change(1)],
+        collects: [{ ...raw(2), recipient: null }],
+      },
+    })
+    const result = await getLpPositionHistory({ ...input, positionId: 'v4-1' })
+    const collect = result.events.find((event) => event.eventType === 'Collect')
+    expect(collect).toMatchObject({ recipient: null, amountSource: null })
+    expect(summarizeLpPositionHistory(result.events).collected.amount0).toBeNull()
+  })
+
   it('paginates both event streams at the first indexed block and sorts by log order', async () => {
     const request = vi
       .spyOn(GraphQLClient.prototype, 'request')

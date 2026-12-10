@@ -19,7 +19,11 @@ const changeSchema = z.object({
 })
 const collectSchema = z.object({
   ...eventFields,
-  recipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+  // v4 fee collections are zero-delta liquidity modifications: no recipient, no amounts.
+  recipient: z
+    .string()
+    .regex(/^0x[0-9a-fA-F]{40}$/)
+    .nullable(),
 })
 const pageSchema = z.object({
   _meta: z.object({
@@ -59,7 +63,8 @@ export type LpPositionHistoryEvent =
   | z.infer<typeof changeSchema>
   | (z.infer<typeof collectSchema> & {
       eventType: 'Collect'
-      amountSource: 'ExactEvent'
+      /** Null when the collected amounts are not indexed (v4). */
+      amountSource: 'ExactEvent' | null
     })
 
 /** Complete NFT activity at one indexed block, sorted by block and log index. */
@@ -102,7 +107,7 @@ export async function getLpPositionHistory({
       ...collects.map((event) => ({
         ...event,
         eventType: 'Collect' as const,
-        amountSource: 'ExactEvent' as const,
+        amountSource: position.version === 3 ? ('ExactEvent' as const) : null,
       })),
     )
     const lastChange = changes.at(-1)

@@ -167,6 +167,7 @@ export {
   useTradeHistory,
   useTxEventConfirmation,
   useUniswapFeeHistory,
+  useUniswapLpFeeHistory,
   useUniswapV3PoolInfo,
   useUniswapV3PoolLiquidities,
   useUniswapV4PoolBasicState,
