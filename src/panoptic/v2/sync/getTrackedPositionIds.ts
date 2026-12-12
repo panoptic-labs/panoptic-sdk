@@ -8,10 +8,11 @@ import type { Address, Hash, PublicClient } from 'viem'
 import { panopticPoolV2Abi } from '../../../generated'
 import type { StorageAdapter } from '../storage'
 import { getPositionsKey, jsonSerializer } from '../storage'
+import { countLegs } from '../tokenId/encoding'
 import {
   type SnapshotRecoveryResult,
-  recoverSnapshot,
   recoverSnapshotFromTx,
+  recoverSnapshotWithStatus,
 } from './snapshotRecovery'
 
 /**
@@ -43,6 +44,30 @@ async function isPositionListLive(params: {
   } catch {
     return false
   }
+}
+
+async function isPositionListComplete(params: {
+  client: PublicClient
+  poolAddress: Address
+  account: Address
+  positionIds: bigint[]
+  blockNumber?: bigint
+}): Promise<boolean> {
+  const { client, poolAddress, account, positionIds, blockNumber } = params
+  try {
+    const onChainLegCount = await client.readContract({
+      address: poolAddress,
+      abi: panopticPoolV2Abi,
+      functionName: 'numberOfLegs',
+      args: [account],
+      blockNumber,
+    })
+    const cachedLegCount = positionIds.reduce((sum, id) => sum + countLegs(id), 0n)
+    if (onChainLegCount !== cachedLegCount) return false
+  } catch {
+    return false
+  }
+  return isPositionListLive({ client, poolAddress, account, positionIds, blockNumber })
 }
 
 /**
@@ -218,11 +243,38 @@ export async function getOpenPositionIds(
     }
   }
 
+  let sawInWindowEvents = false
   if (!snapshot) {
-    snapshot = await recoverSnapshot({ client, poolAddress, account, fromBlock, toBlock })
+    const recovered = await recoverSnapshotWithStatus({
+      client,
+      poolAddress,
+      account,
+      fromBlock,
+      toBlock,
+    })
+    snapshot = recovered.snapshot
+    sawInWindowEvents = recovered.sawEvents
   }
 
   if (!snapshot) {
+    // Resuming from a checkpoint with no in-window account events: reuse the cached list
+    // only when on-chain leg count and position data confirm it is still complete at toBlock.
+    // If undecodable events were seen in the window, return null so syncPositions rebuilds.
+    if (!sawInWindowEvents && storage && fromBlock !== undefined) {
+      const cachedIds = await getTrackedPositionIds({ chainId, poolAddress, account, storage })
+      if (
+        cachedIds.length > 0 &&
+        (await isPositionListComplete({
+          client,
+          poolAddress,
+          account,
+          positionIds: cachedIds,
+          blockNumber: toBlock,
+        }))
+      ) {
+        return cachedIds
+      }
+    }
     return null
   }
 

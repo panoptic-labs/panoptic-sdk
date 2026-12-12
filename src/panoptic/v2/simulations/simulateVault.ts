@@ -24,6 +24,8 @@ export interface SimulateDepositParams {
   assets: bigint
   /** Whether the collateral tracker wraps native ETH (requires sending msg.value) */
   isNativeETH?: boolean
+  /** Skip gas estimation to project collateral without requiring ERC20 allowance. */
+  estimateGas?: boolean
   /** Optional block number for simulation */
   blockNumber?: bigint
 }
@@ -37,13 +39,20 @@ export interface SimulateDepositParams {
 export async function simulateDeposit(
   params: SimulateDepositParams,
 ): Promise<SimulationResult<DepositSimulation>> {
-  const { client, collateralTrackerAddress, account, assets, isNativeETH, blockNumber } = params
+  const {
+    client,
+    collateralTrackerAddress,
+    account,
+    assets,
+    isNativeETH,
+    blockNumber,
+    estimateGas = true,
+  } = params
 
   const targetBlockNumber = blockNumber ?? (await client.getBlockNumber())
   const metaPromise = getBlockMeta({ client, blockNumber: targetBlockNumber })
 
   try {
-    // Run multicall (historical block), gas estimate (latest), and block meta in parallel
     const [[currentShares, currentAssets, previewedShares], gasEstimate, _meta] = await Promise.all(
       [
         client.multicall({
@@ -70,15 +79,17 @@ export async function simulateDeposit(
           blockNumber: targetBlockNumber,
           allowFailure: false,
         }),
-        client.estimateContractGas({
-          address: collateralTrackerAddress,
-          abi: collateralTrackerV2Abi,
-          functionName: 'deposit',
-          args: [assets, account],
-          account,
-          ...(isNativeETH && { value: assets }),
-          blockNumber: targetBlockNumber,
-        }),
+        estimateGas
+          ? client.estimateContractGas({
+              address: collateralTrackerAddress,
+              abi: collateralTrackerV2Abi,
+              functionName: 'deposit',
+              args: [assets, account],
+              account,
+              ...(isNativeETH && { value: assets }),
+              blockNumber: targetBlockNumber,
+            })
+          : Promise.resolve(0n),
         metaPromise,
       ],
     )
@@ -123,6 +134,10 @@ export interface SimulateWithdrawParams {
   account: Address
   /** Assets to withdraw */
   assets: bigint
+  /** Open positions to validate with the solvency-checked withdrawal overload. */
+  positionIdList?: bigint[]
+  /** Whether to use streamia as collateral when validating open positions. */
+  usePremiaAsCollateral?: boolean
   /** Optional block number for simulation */
   blockNumber?: bigint
 }
@@ -136,7 +151,15 @@ export interface SimulateWithdrawParams {
 export async function simulateWithdraw(
   params: SimulateWithdrawParams,
 ): Promise<SimulationResult<WithdrawSimulation>> {
-  const { client, collateralTrackerAddress, account, assets, blockNumber } = params
+  const {
+    client,
+    collateralTrackerAddress,
+    account,
+    assets,
+    positionIdList = [],
+    usePremiaAsCollateral = false,
+    blockNumber,
+  } = params
 
   const targetBlockNumber = blockNumber ?? (await client.getBlockNumber())
   const metaPromise = getBlockMeta({ client, blockNumber: targetBlockNumber })
@@ -176,8 +199,9 @@ export async function simulateWithdraw(
       },
     )
 
-    // Check if withdrawal is possible
-    const canWithdraw = assets <= maxWithdrawable
+    // ERC-4626 reports zero with open positions; the solvency-checked overload enforces their limit.
+    const availableAssets = positionIdList.length > 0 ? currentAssets : maxWithdrawable
+    const canWithdraw = assets <= availableAssets
 
     const _meta = await metaPromise
 
@@ -188,7 +212,7 @@ export async function simulateWithdraw(
         postAssets: currentAssets,
         postShares: currentShares,
         canWithdraw: false,
-        reason: `Requested ${assets}, but max withdrawable is ${maxWithdrawable}`,
+        reason: `Requested ${assets}, but max withdrawable is ${availableAssets}`,
       }
 
       return {
@@ -203,7 +227,10 @@ export async function simulateWithdraw(
       address: collateralTrackerAddress,
       abi: collateralTrackerV2Abi,
       functionName: 'withdraw',
-      args: [assets, account, account],
+      args:
+        positionIdList.length > 0
+          ? [assets, account, account, positionIdList, usePremiaAsCollateral]
+          : [assets, account, account],
       account,
       blockNumber: targetBlockNumber,
     })

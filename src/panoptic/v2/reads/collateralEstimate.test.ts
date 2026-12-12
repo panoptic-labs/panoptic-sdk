@@ -386,6 +386,104 @@ describe('Collateral Estimation with PanopticQuery', () => {
       expect(result._meta.blockHash).toBe(MOCK_BLOCK.hash)
       expect(result._meta.blockTimestamp).toBe(MOCK_BLOCK.timestamp)
     })
+
+    it('should return 0n instead of maxSizeAtMaxUtil/2 when every dispatch simulation reverts', async () => {
+      const client = createMockClient()
+      Object.assign(client, {
+        simulateContract: vi.fn().mockRejectedValue(new Error('InvalidPositionIdList')),
+      })
+
+      vi.mocked(client.readContract).mockResolvedValueOnce([
+        100n * 10n ** 18n, // maxSizeAtMinUtil
+        40n * 10n ** 18n, // maxSizeAtMaxUtil
+      ])
+
+      const result = await getMaxPositionSize({
+        client,
+        poolAddress: POOL_ADDRESS,
+        account: ACCOUNT_ADDRESS,
+        tokenId: 123n,
+        queryAddress: QUERY_ADDRESS,
+        existingPositionIds: [],
+        refine: true,
+        precisionPct: 3,
+      })
+
+      expect(result.maxSize).toBe(0n)
+    })
+
+    it('should search below maxSizeAtMaxUtil/2 when smaller sizes succeed', async () => {
+      const client = createMockClient()
+      const maxSizeAtMinUtil = 100n * 10n ** 18n
+      const maxSizeAtMaxUtil = 40n * 10n ** 18n
+      const trueMax = 10n * 10n ** 18n // below maxSizeAtMaxUtil / 2 (20 ETH)
+
+      vi.mocked(client.readContract).mockResolvedValueOnce([maxSizeAtMinUtil, maxSizeAtMaxUtil])
+      Object.assign(client, {
+        simulateContract: vi.fn().mockImplementation(async (params) => {
+          const callData = (params.args as readonly [`0x${string}`[]])[0][0]
+          const { decodeFunctionData } = await import('viem')
+          const { panopticPoolV2Abi } = await import('../../../generated')
+          const decoded = decodeFunctionData({ abi: panopticPoolV2Abi, data: callData })
+          const positionSize = (decoded.args as readonly unknown[])[2] as readonly bigint[]
+          if (positionSize[0] <= trueMax) {
+            return { result: [] }
+          }
+          throw new Error('AccountInsolvent')
+        }),
+      })
+
+      const result = await getMaxPositionSize({
+        client,
+        poolAddress: POOL_ADDRESS,
+        account: ACCOUNT_ADDRESS,
+        tokenId: 123n,
+        queryAddress: QUERY_ADDRESS,
+        existingPositionIds: [],
+        refine: true,
+        precisionPct: 3,
+      })
+
+      expect(result.maxSize).toBeGreaterThan(9n * 10n ** 18n)
+      expect(result.maxSize).toBeLessThanOrEqual(trueMax)
+    })
+
+    it('should still find a valid size below maxSizeAtMaxUtil/2 when size 1n reverts', async () => {
+      const client = createMockClient()
+      const maxSizeAtMinUtil = 100n * 10n ** 18n
+      const maxSizeAtMaxUtil = 40n * 10n ** 18n
+      const minDust = 10n ** 15n
+      const trueMax = 10n * 10n ** 18n
+
+      vi.mocked(client.readContract).mockResolvedValueOnce([maxSizeAtMinUtil, maxSizeAtMaxUtil])
+      Object.assign(client, {
+        simulateContract: vi.fn().mockImplementation(async (params) => {
+          const callData = (params.args as readonly [`0x${string}`[]])[0][0]
+          const { decodeFunctionData } = await import('viem')
+          const { panopticPoolV2Abi } = await import('../../../generated')
+          const decoded = decodeFunctionData({ abi: panopticPoolV2Abi, data: callData })
+          const positionSize = (decoded.args as readonly unknown[])[2] as readonly bigint[]
+          if (positionSize[0] >= minDust && positionSize[0] <= trueMax) {
+            return { result: [] }
+          }
+          throw new Error('EffectiveLiquidityAboveThreshold')
+        }),
+      })
+
+      const result = await getMaxPositionSize({
+        client,
+        poolAddress: POOL_ADDRESS,
+        account: ACCOUNT_ADDRESS,
+        tokenId: 123n,
+        queryAddress: QUERY_ADDRESS,
+        existingPositionIds: [],
+        refine: true,
+        precisionPct: 3,
+      })
+
+      expect(result.maxSize).toBeGreaterThan(9n * 10n ** 18n)
+      expect(result.maxSize).toBeLessThanOrEqual(trueMax)
+    })
   })
 
   describe('getRequiredCreditForITM', () => {

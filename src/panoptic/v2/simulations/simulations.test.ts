@@ -327,6 +327,26 @@ describe('simulateClosePosition', () => {
 })
 
 describe('simulateDeposit', () => {
+  it('projects collateral without estimating a deposit that requires allowance', async () => {
+    const client = createMockPublicClient({
+      multicall: vi.fn().mockResolvedValue([100n, 1000n, 50n]),
+      estimateContractGas: vi.fn().mockRejectedValue(new Error('Insufficient allowance')),
+    })
+    const result = await simulateDeposit({
+      client,
+      collateralTrackerAddress: MOCK_COLLATERAL_TRACKER,
+      account: MOCK_ACCOUNT,
+      assets: 500n,
+      estimateGas: false,
+    })
+    expect(result).toMatchObject({
+      success: true,
+      data: { sharesMinted: 50n, postAssets: 1500n, postShares: 150n },
+      gasEstimate: 0n,
+    })
+    expect(client.estimateContractGas).not.toHaveBeenCalled()
+  })
+
   it('should return success result with deposit preview', async () => {
     const client = createMockPublicClient({
       multicall: vi.fn().mockResolvedValue([
@@ -375,6 +395,68 @@ describe('simulateDeposit', () => {
 })
 
 describe('simulateWithdraw', () => {
+  it.each([false, true])(
+    'simulates the solvency-checked overload with open positions and usePremiaAsCollateral=%s',
+    async (usePremiaAsCollateral) => {
+      const client = createMockPublicClient({
+        multicall: vi.fn().mockResolvedValue([100n, 1000n, 0n, 50n]),
+      })
+      const result = await simulateWithdraw({
+        client,
+        collateralTrackerAddress: MOCK_COLLATERAL_TRACKER,
+        account: MOCK_ACCOUNT,
+        assets: 500n,
+        positionIdList: [1n, 2n],
+        usePremiaAsCollateral,
+      })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.canWithdraw).toBe(true)
+        expect(result.data.postAssets).toBe(500n)
+        expect(result.data.postShares).toBe(50n)
+      }
+      expect(client.estimateContractGas).toHaveBeenCalledWith(
+        expect.objectContaining({
+          functionName: 'withdraw',
+          account: MOCK_ACCOUNT,
+          args: [500n, MOCK_ACCOUNT, MOCK_ACCOUNT, [1n, 2n], usePremiaAsCollateral],
+        }),
+      )
+    },
+  )
+
+  it('reports a failed solvency check instead of accepting an unsafe withdrawal', async () => {
+    const client = createMockPublicClient({
+      multicall: vi.fn().mockResolvedValue([100n, 1000n, 0n, 50n]),
+      estimateContractGas: vi.fn().mockRejectedValue(new Error('Account is insolvent')),
+    })
+    const result = await simulateWithdraw({
+      client,
+      collateralTrackerAddress: MOCK_COLLATERAL_TRACKER,
+      account: MOCK_ACCOUNT,
+      assets: 500n,
+      positionIdList: [1n, 2n],
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.message).toContain('Account is insolvent')
+  })
+
+  it('keeps the standard ERC-4626 limit for an empty position list', async () => {
+    const client = createMockPublicClient({
+      multicall: vi.fn().mockResolvedValue([100n, 1000n, 0n, 50n]),
+    })
+    const result = await simulateWithdraw({
+      client,
+      collateralTrackerAddress: MOCK_COLLATERAL_TRACKER,
+      account: MOCK_ACCOUNT,
+      assets: 500n,
+      positionIdList: [],
+    })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.canWithdraw).toBe(false)
+    expect(client.estimateContractGas).not.toHaveBeenCalled()
+  })
+
   it('should return success result when withdrawal is possible', async () => {
     const client = createMockPublicClient({
       multicall: vi.fn().mockResolvedValue([

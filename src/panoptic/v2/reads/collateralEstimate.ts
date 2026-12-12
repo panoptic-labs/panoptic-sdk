@@ -377,7 +377,7 @@ async function binarySearchMaxSize(params: {
     swapAtMint,
     usePremiaAsCollateral,
   } = params
-  let { low, high } = params
+  const { low, high } = params
 
   const trySize = (positionSize: bigint) =>
     tryDispatchSimulation({
@@ -392,44 +392,75 @@ async function binarySearchMaxSize(params: {
       blockNumber: params.blockNumber,
     })
 
-  while (high - low > 1n && high - low > low / precisionDivisor) {
-    params.signal?.throwIfAborted()
-    const range = high - low
-    const p1 = low + range / 6n
-    const p2 = low + (range * 2n) / 6n
-    const p3 = low + (range * 3n) / 6n
-    const p4 = low + (range * 4n) / 6n
-    const p5 = low + (range * 5n) / 6n
+  const search = async (initialLow: bigint, initialHigh: bigint) => {
+    let lo = initialLow
+    let hi = initialHigh
+    let foundValid = false
 
-    const [s1, s2, s3, s4, s5] = await Promise.all([
-      trySize(p1),
-      trySize(p2),
-      trySize(p3),
-      trySize(p4),
-      trySize(p5),
-    ])
-    params.signal?.throwIfAborted()
+    while (hi - lo > 1n && hi - lo > lo / precisionDivisor) {
+      params.signal?.throwIfAborted()
+      const range = hi - lo
+      const p1 = lo + range / 6n
+      const p2 = lo + (range * 2n) / 6n
+      const p3 = lo + (range * 3n) / 6n
+      const p4 = lo + (range * 4n) / 6n
+      const p5 = lo + (range * 5n) / 6n
 
-    if (s5) {
-      low = p5
-    } else if (s4) {
-      low = p4
-      high = p5
-    } else if (s3) {
-      low = p3
-      high = p4
-    } else if (s2) {
-      low = p2
-      high = p3
-    } else if (s1) {
-      low = p1
-      high = p2
-    } else {
-      high = p1
+      const [s1, s2, s3, s4, s5] = await Promise.all([
+        trySize(p1),
+        trySize(p2),
+        trySize(p3),
+        trySize(p4),
+        trySize(p5),
+      ])
+      params.signal?.throwIfAborted()
+
+      if (s5) {
+        lo = p5
+        foundValid = true
+      } else if (s4) {
+        lo = p4
+        hi = p5
+        foundValid = true
+      } else if (s3) {
+        lo = p3
+        hi = p4
+        foundValid = true
+      } else if (s2) {
+        lo = p2
+        hi = p3
+        foundValid = true
+      } else if (s1) {
+        lo = p1
+        hi = p2
+        foundValid = true
+      } else {
+        hi = p1
+      }
     }
+
+    return { low: lo, foundValid }
   }
 
-  return low
+  const primary = await search(low, high)
+  if (primary.foundValid || primary.low === 0n) {
+    return primary.low
+  }
+
+  // Every probe above `low` failed; verify `low` itself before returning it so a
+  // reverting dispatch (e.g. stale position list or high swap impact) never returns
+  // an unverified half-bound.
+  const [lowValid, minValid] = await Promise.all([trySize(primary.low), trySize(1n)])
+  params.signal?.throwIfAborted()
+  if (lowValid) {
+    return primary.low
+  }
+
+  const lower = await search(1n, primary.low)
+  if (lower.foundValid) {
+    return lower.low
+  }
+  return minValid ? 1n : 0n
 }
 
 /**

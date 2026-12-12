@@ -8,6 +8,8 @@ import { encodeFunctionData } from 'viem'
 import { describe, expect, it, vi } from 'vitest'
 
 import { panopticPoolV2Abi } from '../../../generated'
+import { createMemoryStorage, getPositionsKey, jsonSerializer } from '../storage'
+import { countLegs } from '../tokenId/encoding'
 import { getOpenPositionIds } from './getTrackedPositionIds'
 
 const POOL = '0x00000000563b70d704f4c6675a5f6ac989fbae13' as Address
@@ -100,5 +102,106 @@ describe('getOpenPositionIds', () => {
     // Stale list discarded; authoritative on-chain list returned instead.
     expect(ids).toEqual(LIVE_LIST)
     expect((client as unknown as { getLogs: ReturnType<typeof vi.fn> }).getLogs).toHaveBeenCalled()
+  })
+
+  it('reuses live cached positions when incremental scan finds no new events and leg count matches', async () => {
+    const storage = createMemoryStorage()
+    await storage.set(getPositionsKey(1n, POOL, ACCOUNT), jsonSerializer.stringify(LIVE_LIST))
+    const expectedLegs = LIVE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+
+    const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
+      if (functionName === 'numberOfLegs') return expectedLegs
+      return [[], []]
+    })
+    const client = {
+      getBlockNumber: vi.fn(async () => 30_000n),
+      getLogs: vi.fn(async () => []),
+      getTransaction: vi.fn(),
+      getBlock: vi.fn(),
+      readContract,
+    } as unknown as PublicClient
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      storage,
+      fromBlock: 29_999n,
+      toBlock: 30_000n,
+    })
+
+    expect(ids).toEqual(LIVE_LIST)
+    expect(readContract).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns null when an undecodable in-window event was seen even if cached positions are live', async () => {
+    const storage = createMemoryStorage()
+    await storage.set(getPositionsKey(1n, POOL, ACCOUNT), jsonSerializer.stringify(LIVE_LIST))
+    const expectedLegs = LIVE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+
+    const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
+      if (functionName === 'numberOfLegs') return expectedLegs
+      return [[], []]
+    })
+    const client = {
+      getBlockNumber: vi.fn(async () => 30_000n),
+      getLogs: vi.fn(async ({ event }: { event?: { name?: string } }) =>
+        event?.name === 'OptionMinted'
+          ? [{ blockNumber: 30_000n, transactionHash: EVENT_TX_HASH, logIndex: 0 }]
+          : [],
+      ),
+      getTransaction: vi.fn(async () => ({
+        blockNumber: 30_000n,
+        from: ACCOUNT,
+        to: POOL,
+        // Undecodable manager/router calldata
+        input: '0xdeadbeef' as `0x${string}`,
+      })),
+      getBlock: vi.fn(),
+      readContract,
+    } as unknown as PublicClient
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      storage,
+      fromBlock: 29_999n,
+      toBlock: 30_000n,
+    })
+
+    expect(ids).toBeNull()
+  })
+
+  it('returns null when on-chain leg count disagrees with cached positions', async () => {
+    const storage = createMemoryStorage()
+    await storage.set(getPositionsKey(1n, POOL, ACCOUNT), jsonSerializer.stringify(LIVE_LIST))
+    const expectedLegs = LIVE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+
+    const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
+      if (functionName === 'numberOfLegs') return expectedLegs + 1n
+      return [[], []]
+    })
+    const client = {
+      getBlockNumber: vi.fn(async () => 30_000n),
+      getLogs: vi.fn(async () => []),
+      getTransaction: vi.fn(),
+      getBlock: vi.fn(),
+      readContract,
+    } as unknown as PublicClient
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      storage,
+      fromBlock: 29_999n,
+      toBlock: 30_000n,
+    })
+
+    expect(ids).toBeNull()
   })
 })

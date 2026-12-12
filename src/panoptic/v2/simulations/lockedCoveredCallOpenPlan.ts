@@ -11,6 +11,9 @@
  * the account brings the range's quote and the part of the lock the mint does not hand back,
  * so it holds the lock in the asset once the call is open, as with a swap.
  *
+ * An account short of the quote token an opening with a swap takes can buy it in the same
+ * dispatch, with asset it holds beyond the lock (`quotePurchase` on the draft).
+ *
  * @module v2/simulations/lockedCoveredCallOpenPlan
  */
 
@@ -97,16 +100,22 @@ export interface LockedCoveredCallOpenRequest {
    * the quote token (default 2). What the cushion buys stays in the account.
    */
   priceCushionTicks?: bigint
+  /**
+   * Quote tokens the account holds free for this opening. With `assetTopUp`, an opening with a
+   * swap that takes more buys the rest with the asset, in a swap ahead of everything else.
+   */
+  quoteAvailable?: bigint
   /** Quote tokens the caller's own legs spend for the drafted call. */
   reservedQuote?: (call: LockedCoveredCallAmendment) => bigint
   /** Rewrites the drafted dispatch before it is verified, to add the caller's own legs. */
   amendDispatch?: (dispatch: DispatchIntent, call: LockedCoveredCallAmendment) => DispatchIntent
   /**
-   * Lets the mint's own swap fund a call whose range leaves too little surplus to pay the
-   * swap's cost: the account brings that cost in the asset (`assetTopUp` on the draft), on
-   * top of the lock, instead of the call falling back to a swap ahead of the mint. `held` is
-   * asset the account already holds beyond the lock, used first; `wallet` is the most it may
-   * deposit beyond the lock, with the deposit's approval and native flags.
+   * Asset the opening may spend beyond the lock (`assetTopUp` on the draft): the cost of a
+   * mint's own swap whose range leaves too little surplus to pay it, instead of the call
+   * falling back to a swap ahead of the mint, and the quote the account lacks
+   * (`quoteAvailable`). `held` is asset the account already holds beyond the lock, used first;
+   * `wallet` is the most it may deposit beyond the lock, with the deposit's approval and
+   * native flags.
    */
   assetTopUp?: { held: bigint; wallet: bigint; approves?: boolean; isNative?: boolean }
 }
@@ -147,11 +156,17 @@ export interface LockedCoveredCallOpenDraft {
    */
   assetRequired?: bigint
   /**
-   * Swap-at-mint with a top-up only: asset the account brings beyond the lock, which the
-   * mint's swap may spend. It covers the swap's cost the credit cannot, and a price fall
-   * before the mint; what the mint does not spend stays in the account.
+   * Asset the account brings beyond the lock, which the opening may spend: the quote purchase,
+   * and with swap-at-mint the swap's cost the credit cannot take and a price fall before the
+   * mint. What the opening does not spend stays in the account.
    */
   assetTopUp?: bigint
+  /**
+   * The quote the account lacks, bought with the asset by a swap ahead of everything else:
+   * `amountOut` is what it buys after the price falls by the cushion, and counts toward
+   * `quote.required`.
+   */
+  quotePurchase?: { amountIn: bigint; amountOut: bigint }
   /** The asset sold to fund the call, ahead of the mint or inside it; zero for two-sided. */
   swap: { amountIn: bigint; amountOut: bigint; tickAfter: bigint }
   /** Quote tokens the opening takes from the account. */
@@ -168,15 +183,125 @@ function divCeil(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator
 }
 
+function cushionTicksOf(request: LockedCoveredCallOpenRequest) {
+  return request.priceCushionTicks !== undefined && request.priceCushionTicks >= 0n
+    ? request.priceCushionTicks
+    : PRICE_CUSHION_TICKS
+}
+
+/** How often the mint is drafted again at the price a quote purchase leaves. */
+const QUOTE_PURCHASE_PASSES = 3
+
 /**
  * Draft the dispatch that opens a covered call of `positionSize` and leaves the account's
  * asset unchanged. Pure: every input comes from `market`, and the caller verifies the draft.
  *
  * The call is funded by the mint's own swap where the pool can front the range's quote and
  * the credit can take the swap's cost, and by a swap ahead of the mint otherwise; `funding`
- * forces one of the two, or two-sided funding with no swap.
+ * forces one of the two, or two-sided funding with no swap. A draft with a swap that takes
+ * more quote than `quoteAvailable` buys the rest with asset beyond the lock, where
+ * `assetTopUp` leaves room for it.
  */
 export function draftLockedCoveredCallOpen(
+  market: CoveredCallOpenMarket,
+  request: LockedCoveredCallOpenRequest,
+  positionSize: bigint,
+  funding?: LockedCoveredCallFunding,
+): LockedCoveredCallOpenDraft | CoveredCallOpenUnavailable {
+  const draft = draftHeldQuoteOpen(market, request, positionSize, funding)
+  if (!draft.available || funding === 'two-sided') return draft
+  return withQuotePurchase(market, request, positionSize, funding, draft) ?? draft
+}
+
+/**
+ * `draft` with a swap ahead of everything else that buys, with asset beyond the lock, the
+ * quote the account lacks. The swap moves the price, so the call is drafted again at the
+ * price it leaves, and the purchase grows while that draft takes more. Undefined where the
+ * account holds the quote already or the purchase does not fit the top-up or the slippage.
+ */
+function withQuotePurchase(
+  market: CoveredCallOpenMarket,
+  request: LockedCoveredCallOpenRequest,
+  positionSize: bigint,
+  funding: LockedCoveredCallFunding | undefined,
+  draft: LockedCoveredCallOpenDraft,
+): LockedCoveredCallOpenDraft | undefined {
+  const { quoteAvailable, assetTopUp: topUp, assetIdx } = request
+  if (quoteAvailable === undefined || topUp === undefined) return undefined
+  if (draft.quote.required <= quoteAvailable) return undefined
+  const sellsToken0 = assetIdx === 0n
+  const limits = tickLimits(market.currentTick, request.slippageBps)
+  const cushionTicks = cushionTicksOf(request)
+  const fallen =
+    (market.sqrtPriceX96 * tickToSqrtPriceX96(sellsToken0 ? -cushionTicks : cushionTicks)) >> 96n
+  const swapFrom = (sqrtPriceX96: bigint, amountIn: bigint) =>
+    quoteExactInputSwap({
+      sqrtPriceX96,
+      profile: market.profile,
+      feePips: market.feePips,
+      zeroForOne: sellsToken0,
+      amountIn,
+    })
+  const room = topUp.held + topUp.wallet
+  const commissionOn = (amountIn: bigint) => divCeil(amountIn * market.commissionBps, BPS)
+
+  let required = draft.quote.required
+  for (let pass = 0; pass < QUOTE_PURCHASE_PASSES; pass++) {
+    const wanted = required - quoteAvailable + SETTLEMENT_ROUNDING
+    const amountIn = findMinimumSwapInput(room, (input) => {
+      const bought = swapFrom(fallen, input)
+      return bought.amountOut >= wanted
+    })
+    if (amountIn === undefined) return undefined
+    const bought = swapFrom(fallen, amountIn)
+    if (bought.amountInRemaining !== 0n || amountIn + commissionOn(amountIn) > room)
+      return undefined
+    const sold = swapFrom(market.sqrtPriceX96, amountIn)
+    if (sold.amountInRemaining !== 0n) return undefined
+    const tickAfter = floorTick(sold.sqrtPriceX96After)
+    if (tickAfter < limits.low || tickAfter > limits.high) return undefined
+    const mint = draftHeldQuoteOpen(
+      { ...market, sqrtPriceX96: sold.sqrtPriceX96After, currentTick: tickAfter },
+      request,
+      positionSize,
+      funding,
+    )
+    if (!mint.available) return undefined
+    if (mint.quote.required > quoteAvailable + wanted) {
+      required = mint.quote.required
+      continue
+    }
+    const assetTopUp = (mint.assetTopUp ?? 0n) + amountIn + commissionOn(amountIn)
+    if (assetTopUp > room) return undefined
+    const credit = buildUniqueCredit(
+      market.poolId,
+      assetIdx,
+      assetIdx,
+      market.currentTick,
+      market.tickSpacing,
+      [...mint.dispatch.finalPositionIdList, ...mint.dispatch.positionIdList],
+      amountIn,
+    )
+    return {
+      ...mint,
+      dispatch: buildCreditWrappedDispatch({
+        dispatch: mint.dispatch,
+        creditTokenId: credit.tokenId,
+        creditPositionSize: credit.adjustedSize,
+        tickLimitLow: limits.low,
+        tickLimitHigh: limits.high,
+        direction: 'exact-in',
+        placement: 'prepend',
+      }),
+      assetTopUp,
+      quotePurchase: { amountIn, amountOut: bought.amountOut },
+    }
+  }
+  return undefined
+}
+
+/** The draft of an opening that pays the quote it takes from what the account holds. */
+function draftHeldQuoteOpen(
   market: CoveredCallOpenMarket,
   request: LockedCoveredCallOpenRequest,
   positionSize: bigint,
@@ -222,10 +347,7 @@ export function draftLockedCoveredCallOpen(
       ? { asset: held.amount0, quote: held.amount1 }
       : { asset: held.amount1, quote: held.amount0 }
   }
-  const cushionTicks =
-    request.priceCushionTicks !== undefined && request.priceCushionTicks >= 0n
-      ? request.priceCushionTicks
-      : PRICE_CUSHION_TICKS
+  const cushionTicks = cushionTicksOf(request)
   const quoteValue = convertToTokenIndex(positionSize, assetIdx, quoteIdx, market.sqrtPriceX96)
   const callCommission = divCeil(positionSize * commissionBps, BPS)
   const inQuote = (asset: bigint) =>
@@ -754,6 +876,7 @@ export async function planLockedCoveredCallOpen(
   }
 
   const pendingAsset = params.pendingDeposits?.asset
+  const purchased = (draft: LockedCoveredCallOpenDraft) => draft.quotePurchase?.amountOut ?? 0n
   const assetHeld = params.assetHeld ?? lockAmount - (pendingAsset?.assets ?? 0n)
   /**
    * The asset deposit a draft makes: two-sided drafts deposit only what their range takes,
@@ -820,7 +943,7 @@ export async function planLockedCoveredCallOpen(
         positionSize: whole.positionSize,
         liquidation: { currentTick: market.currentTick, minDistanceTicks: guard.minDistanceTicks },
       }
-    if (params.quoteAvailable < whole.quote.required)
+    if (params.quoteAvailable + purchased(whole) < whole.quote.required)
       return {
         available: false,
         reason: 'quote-short',
@@ -967,7 +1090,7 @@ export async function planLockedCoveredCallOpen(
         // The account ran short with everything it holds, which can be more than the draft
         // asked for: what it needs is what it has plus the deficit. The part the draft did
         // not foresee is the swap's, like any cost that is neither commission nor cushion.
-        const required = params.quoteAvailable + shortfall.deficit
+        const required = params.quoteAvailable + purchased(draft) + shortfall.deficit
         const unforeseen = required > draft.quote.required ? required - draft.quote.required : 0n
         return {
           available: false,

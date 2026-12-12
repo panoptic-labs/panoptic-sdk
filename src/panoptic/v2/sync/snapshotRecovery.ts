@@ -60,9 +60,19 @@ export interface SnapshotRecoveryResult {
  * @param params - Recovery parameters
  * @returns Snapshot recovery result
  */
-export async function recoverSnapshot(
+export interface RecoverSnapshotWithStatusResult {
+  snapshot: SnapshotRecoveryResult | null
+  sawEvents: boolean
+}
+
+/**
+ * Recover position snapshot from on-chain events, reporting whether any account
+ * events were observed in the scanned window even when their calldata could not
+ * be decoded.
+ */
+export async function recoverSnapshotWithStatus(
   params: RecoverSnapshotParams,
-): Promise<SnapshotRecoveryResult | null> {
+): Promise<RecoverSnapshotWithStatusResult> {
   const { client, poolAddress, account, toBlock } = params
 
   // Get the latest block if not specified
@@ -77,7 +87,7 @@ export async function recoverSnapshot(
   // then decode the transaction input to get the full position list
 
   const searchFromBlock = params.fromBlock ?? 0n
-  if (latestBlock < searchFromBlock) return null
+  if (latestBlock < searchFromBlock) return { snapshot: null, sawEvents: false }
 
   // Fast path: a single getLogs per event type over the entire
   // [searchFromBlock, latest] range. The queries are filtered by `address` and
@@ -94,7 +104,10 @@ export async function recoverSnapshot(
       fromBlock: searchFromBlock,
       toBlock: latestBlock,
     })
-    return await recoverSnapshotFromEvents({ client, account, events })
+    return {
+      snapshot: await recoverSnapshotFromEvents({ client, account, events }),
+      sawEvents: events.length > 0,
+    }
   } catch (error) {
     // Only fall back to windowed scanning when the provider rejected the wide
     // range. Any other error (e.g. transport failure) should propagate.
@@ -104,6 +117,7 @@ export async function recoverSnapshot(
   // Fallback for providers that cap getLogs block range: scan newest-to-oldest
   // in 10k-block windows and stop at the first window that yields a snapshot.
   let windowToBlock = latestBlock
+  let sawEvents = false
   while (true) {
     const windowFromBlock =
       windowToBlock - searchFromBlock + 1n > LOG_SCAN_WINDOW
@@ -117,15 +131,28 @@ export async function recoverSnapshot(
       fromBlock: windowFromBlock,
       toBlock: windowToBlock,
     })
+    if (events.length > 0) sawEvents = true
     const snapshot = await recoverSnapshotFromEvents({ client, account, events })
-    if (snapshot) return snapshot
+    if (snapshot) return { snapshot, sawEvents }
 
     if (windowFromBlock === searchFromBlock) break
     windowToBlock = windowFromBlock - 1n
   }
 
   // No snapshot found
-  return null
+  return { snapshot: null, sawEvents }
+}
+
+/**
+ * Recover position snapshot from on-chain events.
+ *
+ * @param params - Recovery parameters
+ * @returns Snapshot recovery result
+ */
+export async function recoverSnapshot(
+  params: RecoverSnapshotParams,
+): Promise<SnapshotRecoveryResult | null> {
+  return (await recoverSnapshotWithStatus(params)).snapshot
 }
 
 /**

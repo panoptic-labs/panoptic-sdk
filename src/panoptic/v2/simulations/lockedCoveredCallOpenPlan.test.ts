@@ -483,6 +483,101 @@ describe('draftLockedCoveredCallOpen, the mint’s own swap with an asset top-up
   })
 })
 
+describe('draftLockedCoveredCallOpen, buying the quote the account lacks', () => {
+  const liquid = (market: CoveredCallOpenMarket) => ({ ...market, idleQuote: 10n ** 12n })
+  // An opening fee the account pays in the quote token, as a caller's own legs would.
+  const FEE = 4_500_000n
+  const ROOM = { held: 2n * 10n ** 18n, wallet: 0n }
+  const short = (request: LockedCoveredCallOpenRequest) => ({
+    ...request,
+    reservedQuote: () => FEE,
+    quoteAvailable: 0n,
+    assetTopUp: ROOM,
+  })
+
+  it.each([
+    ['token0', liquid(MARKET), REQUEST, 'swap-at-mint'],
+    ['token1', liquid(MIRRORED_MARKET), MIRRORED_REQUEST, 'swap-at-mint'],
+    ['token0', MARKET, REQUEST, 'prefixed-swap'],
+    ['token1', MIRRORED_MARKET, MIRRORED_REQUEST, 'prefixed-swap'],
+  ] as const)(
+    'sells asset beyond the lock ahead of the mint for the quote it takes (asset is %s, %s)',
+    (_, market, request, funding) => {
+      const draft = drafted(market, short(request), LOCK)
+      expect(draft.funding).toBe(funding)
+      const purchase = draft.quotePurchase
+      if (purchase === undefined) throw new Error('expected a quote purchase')
+      expect(purchase.amountOut).toBeGreaterThanOrEqual(draft.quote.required)
+      // The purchase and its commission come out of the top-up, never out of the lock.
+      expect(draft.assetTopUp ?? 0n).toBeGreaterThanOrEqual(
+        purchase.amountIn + commission(purchase.amountIn),
+      )
+      expect(draft.assetTopUp ?? 0n).toBeLessThanOrEqual(ROOM.held)
+      // An exact-in credit opened then closed with the swap, ahead of the fee and the call.
+      const [opened, closed] = draft.dispatch.positionIdList
+      expect(closed).toBe(opened)
+      expect(draft.dispatch.positionSizes[1]).toBe(0n)
+      const [[openLow, openHigh], [closeFirst, closeSecond]] = draft.dispatch.tickAndSpreadLimits
+      expect(openLow).toBeLessThan(openHigh)
+      expect(closeFirst).toBeGreaterThan(closeSecond)
+      expect(decodeTokenId(opened).legs[0].asset).toBe(request.assetIdx)
+      expect(draft.dispatch.positionIdList.slice(2)).toContain(draft.tokenId)
+      expect(draft.dispatch.finalPositionIdList).not.toContain(opened)
+    },
+  )
+
+  it.each([
+    [MARKET, REQUEST],
+    [MIRRORED_MARKET, MIRRORED_REQUEST],
+  ])(
+    'buys an affordable shortfall when the full budget exceeds pool liquidity',
+    (market, request) => {
+      const room = 10n ** 30n
+      const full = quoteExactInputSwap({
+        sqrtPriceX96: market.sqrtPriceX96,
+        profile: market.profile,
+        feePips: market.feePips,
+        zeroForOne: request.assetIdx === 0n,
+        amountIn: room,
+      })
+      expect(full.amountInRemaining).toBeGreaterThan(0n)
+      const draft = drafted(
+        liquid(market),
+        { ...short(request), assetTopUp: { held: room, wallet: 0n } },
+        LOCK,
+      )
+      expect(draft.quotePurchase?.amountOut).toBeGreaterThanOrEqual(draft.quote.required)
+      expect(draft.assetTopUp).toBeLessThan(room)
+    },
+  )
+
+  it('buys nothing where the account holds the quote', () => {
+    const plain = drafted(liquid(MARKET), { ...REQUEST, reservedQuote: () => FEE }, LOCK)
+    const held = drafted(
+      liquid(MARKET),
+      { ...short(REQUEST), quoteAvailable: plain.quote.required },
+      LOCK,
+    )
+    expect(held.quotePurchase).toBeUndefined()
+    expect(held.dispatch).toEqual(plain.dispatch)
+  })
+
+  it('buys nothing where the top-up cannot pay for it, leaving the quote to deposit', () => {
+    const draft = drafted(
+      liquid(MARKET),
+      { ...short(REQUEST), assetTopUp: { held: 10n ** 15n, wallet: 0n } },
+      LOCK,
+    )
+    expect(draft.quotePurchase).toBeUndefined()
+    expect(draft.quote.required).toBeGreaterThan(FEE)
+  })
+
+  it('buys nothing with no swap', () => {
+    const draft = drafted(liquid(MARKET), short(REQUEST), LOCK, 'two-sided')
+    expect(draft.quotePurchase).toBeUndefined()
+  })
+})
+
 describe('planLockedCoveredCallOpen', () => {
   const POOL = '0x0000000000000000000000000000000000000030' as const
   const QUOTE_TOKEN = '0x0000000000000000000000000000000000000011' as const
@@ -583,6 +678,23 @@ describe('planLockedCoveredCallOpen', () => {
     expect(result.positionSize).toBe(LOCK)
     expect(result.quote).toEqual(drafted(MARKET, REQUEST, LOCK).quote)
     expect(simulateDispatch).not.toHaveBeenCalled()
+  })
+
+  it('buys the quote the account lacks with asset beyond the lock, in the one dispatch', async () => {
+    vi.mocked(simulateDispatch).mockResolvedValueOnce({
+      ...success,
+      tokenFlow: { ...FLOW, delta0: -(10n ** 16n) },
+    })
+    const result = await plan({
+      quoteAvailable: 0n,
+      reservedQuote: () => 4_500_000n,
+      assetTopUp: { held: 2n * 10n ** 18n, wallet: 0n },
+    })
+    if (!result.available) throw new Error(`${result.reason}: ${result.detail}`)
+    expect(result.quotePurchase?.amountOut).toBeGreaterThanOrEqual(result.quote.required)
+    // Held beyond the lock, so nothing is deposited for it.
+    expect(result.assetToDeposit).toBe(0n)
+    expect(vi.mocked(simulateDispatch).mock.calls[0][0].precedingCalls).toBeUndefined()
   })
 
   it('writes the largest of the sizes it tries when the whole lock is refused', async () => {
