@@ -13,7 +13,8 @@ import { DEFAULT_MINT_BUFFER } from '../reads/mintBuffer'
 import { getPool, getRiskParameters } from '../reads/pool'
 import { decodeTokenId } from '../tokenId/decode'
 import { NO_LOWER_LIQUIDATION_TICK, NO_UPPER_LIQUIDATION_TICK } from '../utils/constants'
-import type { CoveredCallOpenMarket } from './coveredCallOpenPlan'
+import { convertToTokenIndex } from '../utils/priceConvert'
+import { type CoveredCallOpenMarket, floorTick } from './coveredCallOpenPlan'
 import {
   type LockedCoveredCallOpenRequest,
   draftLockedCoveredCallOpen,
@@ -158,6 +159,52 @@ describe('draftLockedCoveredCallOpen', () => {
     expect(gap * 100n).toBeLessThan(direct)
   })
 
+  it.each([
+    ['token0', 'partial', MARKET, REQUEST, 10n ** 18n],
+    ['token1', 'partial', MIRRORED_MARKET, MIRRORED_REQUEST, 10n ** 19n],
+    ['token0', 'covered', MARKET, REQUEST, LOCK],
+    ['token1', 'covered', MIRRORED_MARKET, MIRRORED_REQUEST, LOCK],
+  ] as const)(
+    'counts all commissions when swap output leaves %s with a %s commission shortfall',
+    (_asset, funding, market, request, size) => {
+      const reserved = 17n
+      const reservedQuote = vi.fn().mockReturnValue(reserved)
+      const draft = drafted(
+        { ...market, commissionBps: 1n, feePips: 0n },
+        { ...request, priceCushionTicks: 0n, reservedQuote },
+        size,
+        'prefixed-swap',
+      )
+      const oneBasisPoint = (amount: bigint) => (amount + 9_999n) / 10_000n
+      const fullCommission =
+        oneBasisPoint(draft.upfrontQuote) +
+        convertToTokenIndex(
+          oneBasisPoint(size) + oneBasisPoint(draft.swap.amountIn),
+          request.assetIdx,
+          request.assetIdx === 0n ? 1n : 0n,
+          market.sqrtPriceX96,
+        )
+      const shortfall = draft.quote.required - reserved
+      const needed =
+        mintedRange({ ...market, feePips: 0n }, request, draft).quote +
+        draft.upfrontQuote +
+        oneBasisPoint(draft.upfrontQuote) +
+        8n
+      expect(shortfall).toBe(needed > draft.swap.amountOut ? needed - draft.swap.amountOut : 0n)
+      if (funding === 'covered') expect(shortfall).toBe(0n)
+      else {
+        expect(shortfall).toBeGreaterThan(0n)
+        expect(shortfall).toBeLessThan(fullCommission)
+      }
+      expect(draft.quote.commission).toBeLessThan(fullCommission)
+      expect(draft.quote.swap).toBe(0n)
+      expect(draft.quote.cushion).toBe(0n)
+      expect(shortfall).toBe(draft.quote.commission)
+      expect(draft.openingCost).toBe(fullCommission + reserved)
+      expect(reservedQuote).toHaveBeenCalledWith(expect.objectContaining({ spent: fullCommission }))
+    },
+  )
+
   it('prefixes the swap and mints without swapping', () => {
     const { dispatch, tokenId } = drafted(MARKET, REQUEST, LOCK)
     expect(dispatch.positionIdList).toHaveLength(3)
@@ -275,26 +322,34 @@ describe('draftLockedCoveredCallOpen, funded from both tokens', () => {
     expect(brought).toBeGreaterThan(whole.assetRequired ?? 0n)
   })
 
-  it('counts the call commission paid in the asset in what the opening spends', () => {
-    const spent: bigint[] = []
-    const draft = drafted(
-      MARKET,
-      {
-        ...REQUEST,
-        reservedQuote: (call) => {
-          spent.push(call.spent)
-          return 0n
+  it.each([
+    [MARKET, REQUEST],
+    [MIRRORED_MARKET, MIRRORED_REQUEST],
+  ])(
+    'counts asset-paid commissions and excludes collateral from opening costs',
+    (market, request) => {
+      const spent: bigint[] = []
+      const fee = 123n
+      const draft = drafted(
+        market,
+        {
+          ...request,
+          reservedQuote: (call) => {
+            spent.push(call.spent)
+            return fee
+          },
         },
-      },
-      LOCK,
-      'two-sided',
-    )
-    const commissionInQuote = (commission(LOCK) * draft.quoteValue) / LOCK
-    expect(spent[0] - draft.quote.commission).toBeGreaterThanOrEqual(commissionInQuote - 1n)
-    expect(spent[0] - draft.quote.commission).toBeLessThanOrEqual(commissionInQuote + 1n)
-    // It is paid from the asset brought: neither the quote asked for nor the credit takes it.
-    expect(draft.absorbed).toBe(0n)
-  })
+        LOCK,
+        'two-sided',
+      )
+      const commissionInQuote = (commission(LOCK) * draft.quoteValue) / LOCK
+      expect(spent[0] - draft.quote.commission).toBeGreaterThanOrEqual(commissionInQuote - 1n)
+      expect(spent[0] - draft.quote.commission).toBeLessThanOrEqual(commissionInQuote + 1n)
+      expect(draft.openingCost).toBe(spent[0] + fee)
+      expect(draft.openingCost).toBeLessThan(draft.quote.range)
+      expect(draft.absorbed).toBe(0n)
+    },
+  )
 
   it('leaves the other modes with no range cost', () => {
     expect(drafted(MARKET, REQUEST, LOCK).quote.range).toBe(0n)
@@ -523,6 +578,34 @@ describe('draftLockedCoveredCallOpen, buying the quote the account lacks', () =>
       expect(decodeTokenId(opened).legs[0].asset).toBe(request.assetIdx)
       expect(draft.dispatch.positionIdList.slice(2)).toContain(draft.tokenId)
       expect(draft.dispatch.finalPositionIdList).not.toContain(opened)
+      const boughtAtSpot = quoteExactInputSwap({
+        sqrtPriceX96: market.sqrtPriceX96,
+        profile: market.profile,
+        feePips: market.feePips,
+        zeroForOne: request.assetIdx === 0n,
+        amountIn: purchase.amountIn,
+      })
+      const mintOnly = drafted(
+        {
+          ...market,
+          sqrtPriceX96: boughtAtSpot.sqrtPriceX96After,
+          currentTick: floorTick(boughtAtSpot.sqrtPriceX96After),
+        },
+        { ...short(request), quoteAvailable: 10n ** 12n },
+        LOCK,
+        funding,
+      )
+      const purchaseLoss =
+        convertToTokenIndex(
+          purchase.amountIn + commission(purchase.amountIn),
+          request.assetIdx,
+          request.assetIdx === 0n ? 1n : 0n,
+          market.sqrtPriceX96,
+        ) - boughtAtSpot.amountOut
+      const additionalCost = draft.openingCost - mintOnly.openingCost
+      expect(additionalCost).toBeGreaterThan(0n)
+      expect(additionalCost).toBeGreaterThanOrEqual(purchaseLoss - 1n)
+      expect(additionalCost).toBeLessThanOrEqual(purchaseLoss)
     },
   )
 
@@ -677,6 +760,7 @@ describe('planLockedCoveredCallOpen', () => {
     if (result.available || result.reason !== 'quote-short') throw new Error('expected quote-short')
     expect(result.positionSize).toBe(LOCK)
     expect(result.quote).toEqual(drafted(MARKET, REQUEST, LOCK).quote)
+    expect(result.openingCost).toBe(drafted(MARKET, REQUEST, LOCK).openingCost)
     expect(simulateDispatch).not.toHaveBeenCalled()
   })
 
@@ -742,9 +826,11 @@ describe('planLockedCoveredCallOpen', () => {
     if (result.available || result.reason !== 'quote-short') throw new Error('expected quote-short')
     // The account ran 60 short with all it held, which was more than the draft asked for:
     // it needs what it held and the 60, and the part the draft missed is counted as swap cost.
-    const draft = drafted(MARKET, REQUEST, LOCK).quote
+    const original = drafted(MARKET, REQUEST, LOCK)
+    const draft = original.quote
     expect(result.quote.required).toBe(QUOTE_HELD + 60n)
     expect(result.quote.swap).toBe(draft.swap + QUOTE_HELD + 60n - draft.required)
+    expect(result.openingCost).toBe(original.openingCost + QUOTE_HELD + 60n - draft.required)
     expect(result.quote.required).toBe(
       result.quote.swap + result.quote.commission + result.quote.cushion + result.quote.reserved,
     )

@@ -10,6 +10,10 @@
  * @module v2/reads
  */
 
+export {
+  type GetPostDispatchLiquidationPricesParams,
+  getPostDispatchLiquidationPrices,
+} from './liquidationPreview'
 export { getWithdrawalPreview } from './withdrawalPreview'
 
 // Factory reads

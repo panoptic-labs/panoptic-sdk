@@ -12,6 +12,9 @@ const LOG_SCAN_WINDOW = 10_000n
 const rolesExecutionAbi = parseAbi([
   'function execTransactionWithRole(address to, uint256 value, bytes data, uint8 operation, bytes32 roleKey, bool shouldRevert)',
 ])
+const safeExecutionAbi = parseAbi([
+  'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) returns (bool)',
+])
 
 type SnapshotEventLog = Awaited<ReturnType<PublicClient['getLogs']>>[number]
 type SnapshotCandidateEvent = SnapshotEventLog & {
@@ -399,6 +402,18 @@ export function decodeSnapshotTransaction(params: {
       }
       dispatchInput = data
       if (!account) return null
+      dispatchSender = account
+    } catch {
+      return null
+    }
+  } else if (account && params.to !== null && getAddress(params.to) === getAddress(account)) {
+    try {
+      const decodedSafeCall = decodeFunctionData({ abi: safeExecutionAbi, data: params.input })
+      const [target, , data, operation] = decodedSafeCall.args
+      if (operation !== 0 || (pool && getAddress(target) !== getAddress(pool))) {
+        return null
+      }
+      dispatchInput = data
       dispatchSender = account
     } catch {
       return null

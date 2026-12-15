@@ -227,7 +227,7 @@ export async function getOpenPositionIds(
       })
       if (
         candidate &&
-        (await isPositionListLive({
+        (await isPositionListComplete({
           client,
           poolAddress,
           account,

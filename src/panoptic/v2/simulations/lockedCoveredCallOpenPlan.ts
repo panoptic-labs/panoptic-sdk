@@ -124,7 +124,7 @@ export interface LockedCoveredCallOpenRequest {
 export interface LockedCoveredCallQuoteCosts {
   /** What the swap delivers short of the mint's needs: its fee and its price impact. */
   swap: bigint
-  /** Commission on the call, the swap and the credit, at the current price. */
+  /** Commission funded from the account's quote tokens. */
   commission: bigint
   /** Bought against a price rise before the mint; stays in the account as collateral. */
   cushion: bigint
@@ -144,6 +144,8 @@ export interface LockedCoveredCallOpenDraft {
   positionSize: bigint
   /** The call's size valued in the quote token at the current price. */
   quoteValue: bigint
+  /** Nominal opening commissions and swap costs in quote tokens, including caller-reserved fees. */
+  openingCost: bigint
   tokenId: bigint
   creditStrike: bigint
   upfrontQuote: bigint
@@ -273,6 +275,9 @@ function withQuotePurchase(
     }
     const assetTopUp = (mint.assetTopUp ?? 0n) + amountIn + commissionOn(amountIn)
     if (assetTopUp > room) return undefined
+    const inQuote = (assets: bigint) =>
+      convertToTokenIndex(assets, assetIdx, assetIdx === 0n ? 1n : 0n, market.sqrtPriceX96)
+    const purchaseCost = inQuote(amountIn) - sold.amountOut
     const credit = buildUniqueCredit(
       market.poolId,
       assetIdx,
@@ -284,6 +289,10 @@ function withQuotePurchase(
     )
     return {
       ...mint,
+      openingCost:
+        mint.openingCost +
+        (purchaseCost > 0n ? purchaseCost : 0n) +
+        inQuote(commissionOn(amountIn)),
       dispatch: buildCreditWrappedDispatch({
         dispatch: mint.dispatch,
         creditTokenId: credit.tokenId,
@@ -370,11 +379,8 @@ function draftHeldQuoteOpen(
       dispatch: DispatchIntent
       assetRequired?: bigint
       assetTopUp?: bigint
-      /**
-       * Costs paid in the asset, valued in the quote: spent by the opening, like the swap's
-       * cost, but neither paid from the quote nor taken from the credit.
-       */
-      paidInAsset?: bigint
+      /** Total nominal opening costs in quote tokens, before caller-reserved fees. */
+      spent: bigint
       swap: LockedCoveredCallOpenDraft['swap']
       /** Quote the account pays, before the caller's own legs. */
       costs: Omit<LockedCoveredCallQuoteCosts, 'reserved' | 'required'>
@@ -387,7 +393,7 @@ function draftHeldQuoteOpen(
       tickSpacing,
       currentTick,
       quoteValue,
-      spent: costs.swap + costs.commission + absorbed + (drafted.paidInAsset ?? 0n),
+      spent: drafted.spent,
       assetIdx,
       tokenId: upfront.tokenId,
       positionSize,
@@ -397,6 +403,7 @@ function draftHeldQuoteOpen(
       available: true,
       positionSize,
       quoteValue,
+      openingCost: amendment.spent + reserved,
       tokenId: upfront.tokenId,
       creditStrike: upfront.creditStrike,
       upfrontQuote: upfront.upfrontQuote,
@@ -489,11 +496,13 @@ function draftHeldQuoteOpen(
     // The top-up's part of the swap's cost is paid in the asset now, not taken from the credit.
     const paidInAsset = inQuote(overspent)
     const absorbed = swapCost + inQuote(callCommission)
+    const paidFromCredit = absorbed > paidInAsset ? absorbed - paidInAsset : 0n
     return finish(upfront, {
       funding: 'swap-at-mint',
       dispatch: mintOf(upfront.tokenId, true),
+      spent: creditCommission + SETTLEMENT_ROUNDING + paidFromCredit + paidInAsset,
       swap: { amountIn, amountOut: sold.amountOut, tickAfter },
-      ...(assetTopUp !== undefined && { assetTopUp, paidInAsset }),
+      ...(assetTopUp !== undefined && { assetTopUp }),
       // The account pays the credit's commission; the mint's swap settles everything else.
       costs: {
         swap: 0n,
@@ -501,7 +510,7 @@ function draftHeldQuoteOpen(
         cushion: 0n,
         range: 0n,
       },
-      absorbed: absorbed > paidInAsset ? absorbed - paidInAsset : 0n,
+      absorbed: paidFromCredit,
     })
   }
   // Two-sided: the mint runs without a swap. It takes the range's quote and the credit from
@@ -541,8 +550,7 @@ function draftHeldQuoteOpen(
       funding: 'two-sided',
       dispatch: mintOf(upfront.tokenId, false),
       assetRequired: request.lockAmount - handedBack + callCommission + SETTLEMENT_ROUNDING,
-      // The call's commission comes out of the asset brought; the caller's fee counts it.
-      paidInAsset: inQuote(callCommission),
+      spent: creditCommission + inQuote(callCommission),
       swap: { amountIn: 0n, amountOut: 0n, tickAfter: currentTick },
       costs: {
         swap: 0n,
@@ -620,6 +628,7 @@ function draftHeldQuoteOpen(
 
   const paidCushion = short < cushion ? short : cushion
   const paidCommission = short - paidCushion < commission ? short - paidCushion : commission
+  const swapCost = short - paidCushion - paidCommission
 
   const mint = mintOf(upfront.tokenId, false)
   const credit = buildUniqueCredit(
@@ -646,11 +655,12 @@ function draftHeldQuoteOpen(
   return finish(upfront, {
     funding: 'prefixed-swap',
     dispatch: funded,
+    spent: swapCost + commission,
     swap: { amountIn, amountOut: sold.amountOut, tickAfter },
     // The shortfall is split so its parts never add up to more than it: the cushion first,
     // then the commission, and whatever is left is the swap's own cost.
     costs: {
-      swap: short - paidCushion - paidCommission,
+      swap: swapCost,
       commission: paidCommission,
       cushion: paidCushion,
       range: 0n,
@@ -748,6 +758,11 @@ export type LockedCoveredCallOpenPlan =
       /** The unverified draft of the whole lock, for telling the user what to deposit. */
       positionSize: bigint
       quoteValue: bigint
+      /**
+       * Nominal opening costs, excluding collateral and cushion; distinct from `quote.required`.
+       * Uses the draft estimate until simulation identifies additional costs.
+       */
+      openingCost: bigint
       quote: LockedCoveredCallQuoteCosts
       absorbed: bigint
     }
@@ -950,6 +965,7 @@ export async function planLockedCoveredCallOpen(
         detail: `The opening takes ${whole.quote.required} of the quote token and the account holds ${params.quoteAvailable}.`,
         positionSize: whole.positionSize,
         quoteValue: whole.quoteValue,
+        openingCost: whole.openingCost,
         quote: whole.quote,
         absorbed: whole.absorbed,
       }
@@ -1098,6 +1114,7 @@ export async function planLockedCoveredCallOpen(
           detail: `The opening was ${shortfall.deficit} of the quote token short.`,
           positionSize: draft.positionSize,
           quoteValue: draft.quoteValue,
+          openingCost: draft.openingCost + unforeseen,
           quote: {
             ...draft.quote,
             swap: draft.quote.swap + unforeseen,

@@ -3,6 +3,7 @@
  * @module v2/react/hooks
  */
 
+export { usePostDispatchLiquidationPrices } from './liquidationPreview'
 export { useShortOptionFeeMultipliers } from './shortOptionFeeMultipliers'
 export { useWithdrawalPreview } from './withdrawalPreview'
 

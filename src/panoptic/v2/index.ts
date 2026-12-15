@@ -452,6 +452,7 @@ export type {
   GetPositionParams,
   GetPositionsParams,
   GetPositionsWithPremiaParams,
+  GetPostDispatchLiquidationPricesParams,
   GetRequiredCreditForITMParams,
   GetRiskParametersParams,
   // Safe mode params
@@ -583,6 +584,7 @@ export {
   getPositionGreeks,
   getPositions,
   getPositionsWithPremia,
+  getPostDispatchLiquidationPrices,
   getRequiredCreditForITM,
   getRiskParameters,
   // Safe mode
@@ -1484,6 +1486,7 @@ export {
 } from './tokenId/coveredCallResize'
 export {
   getCoveredCallDepositReturn,
+  getCoveredCallEntryBenchmark,
   getCoveredCallMarkToMarket,
   getCoveredCallNotional,
   getCoveredCallPositionProceeds,

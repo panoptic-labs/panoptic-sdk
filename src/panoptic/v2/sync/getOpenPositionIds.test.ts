@@ -4,7 +4,7 @@
  */
 
 import type { Address, Hash, PublicClient } from 'viem'
-import { encodeFunctionData } from 'viem'
+import { encodeFunctionData, parseAbi, zeroAddress } from 'viem'
 import { describe, expect, it, vi } from 'vitest'
 
 import { panopticPoolV2Abi } from '../../../generated'
@@ -31,9 +31,11 @@ const LIVE_LIST = [11n, 22n]
 
 /**
  * Build a mock client. `readContractLive` controls whether the fast-path
- * validation call (getFullPositionsData) succeeds or reverts.
+ * validation call (`getFullPositionsData`) succeeds or reverts; `onChainLegCount`
+ * overrides `numberOfLegs` (defaults to `STALE_LIST`'s leg count).
  */
-function createClient(readContractLive: boolean) {
+function createClient(readContractLive: boolean, onChainLegCount?: bigint) {
+  const expectedStaleLegs = STALE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
   const getTransaction = vi.fn(async ({ hash }: { hash: Hash }) => {
     // Fast path: the stored (possibly stale) dispatch tx.
     if (hash === STALE_HASH) {
@@ -47,7 +49,10 @@ function createClient(readContractLive: boolean) {
     getBlockNumber: vi.fn(async () => 30_000n),
     getBlock: vi.fn(async () => ({ hash: BLOCK_HASH })),
     getTransaction,
-    readContract: vi.fn(async () => {
+    readContract: vi.fn(async ({ functionName }: { functionName?: string }) => {
+      if (functionName === 'numberOfLegs') {
+        return onChainLegCount ?? expectedStaleLegs
+      }
       if (!readContractLive) throw new Error('execution reverted')
       return [0n, 0n, [], [], []]
     }),
@@ -78,13 +83,30 @@ describe('getOpenPositionIds', () => {
     })
 
     expect(ids).toEqual(STALE_LIST)
-    // Validated the fast-path list, never fell back to an event scan.
+    // Validated completeness (numberOfLegs + getFullPositionsData), never fell back to an event scan.
     expect(
       (client as unknown as { readContract: ReturnType<typeof vi.fn> }).readContract,
-    ).toHaveBeenCalledTimes(1)
+    ).toHaveBeenCalledTimes(2)
     expect(
       (client as unknown as { getLogs: ReturnType<typeof vi.fn> }).getLogs,
     ).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the event scan when the fast-path list is incomplete (leg count mismatch)', async () => {
+    const staleLegs = STALE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+    const client = createClient(true, staleLegs + 1n)
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      lastDispatchTxHash: STALE_HASH,
+      toBlock: 30_000n,
+    })
+
+    expect(ids).toEqual(LIVE_LIST)
+    expect((client as unknown as { getLogs: ReturnType<typeof vi.fn> }).getLogs).toHaveBeenCalled()
   })
 
   it('falls back to the event scan when the fast-path list is stale (reverts)', async () => {
@@ -203,5 +225,46 @@ describe('getOpenPositionIds', () => {
     })
 
     expect(ids).toBeNull()
+  })
+
+  it('decodes Safe execTransaction sent by a different keeper/owner EOA on the fast path', async () => {
+    const keeper = '0x000000000000000000000000000000000000cafe' as Address
+    const safeAbi = parseAbi([
+      'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) returns (bool)',
+    ])
+    const safeInput = encodeFunctionData({
+      abi: safeAbi,
+      functionName: 'execTransaction',
+      args: [POOL, 0n, dispatchInput(LIVE_LIST), 0, 0n, 0n, 0n, zeroAddress, zeroAddress, '0x1234'],
+    })
+    const expectedLegs = LIVE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+    const getLogs = vi.fn(async () => [])
+    const client = {
+      getBlockNumber: vi.fn(async () => 30_000n),
+      getBlock: vi.fn(async () => ({ hash: BLOCK_HASH })),
+      getTransaction: vi.fn(async () => ({
+        blockNumber: 19_500n,
+        from: keeper,
+        to: ACCOUNT,
+        input: safeInput,
+      })),
+      readContract: vi.fn(async ({ functionName }: { functionName?: string }) => {
+        if (functionName === 'numberOfLegs') return expectedLegs
+        return [0n, 0n, [], [], []]
+      }),
+      getLogs,
+    } as unknown as PublicClient
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      lastDispatchTxHash: EVENT_TX_HASH,
+      toBlock: 30_000n,
+    })
+
+    expect(ids).toEqual(LIVE_LIST)
+    expect(getLogs).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { getWithdrawalPreview } from '../../reads/withdrawalPreview'
-import { getClientCacheScopeKey } from '../cacheScopes'
+import { getClientCacheScopeKey, getParamsCacheKey } from '../cacheScopes'
 import { usePanopticContext } from '../provider'
 
 export function useWithdrawalPreview(
@@ -12,9 +12,9 @@ export function useWithdrawalPreview(
   return useQuery({
     queryKey: [
       'withdrawalPreview',
-      chainId,
+      chainId.toString(),
       getClientCacheScopeKey(publicClient, clientScope),
-      params,
+      getParamsCacheKey(params),
     ],
     queryFn: () => getWithdrawalPreview({ ...params, client: publicClient }),
     enabled: enabled && params.assets > 0n,

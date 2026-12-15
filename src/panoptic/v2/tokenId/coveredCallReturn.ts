@@ -7,6 +7,44 @@ import {
 } from './coveredCall'
 import { decodeTokenId } from './decode'
 
+const BenchmarkDecimal = Decimal.clone({ precision: 80 })
+
+/** Opposite funding benchmark at the same opening value; excludes hypothetical swap costs. */
+export function getCoveredCallEntryBenchmark({
+  asset,
+  quote,
+  price,
+  openingMix,
+}: {
+  asset: Decimal.Value
+  quote: Decimal.Value
+  price: Decimal.Value
+  openingMix?: { asset: Decimal.Value; quote: Decimal.Value }
+}) {
+  const base = new BenchmarkDecimal(asset)
+  const other = new BenchmarkDecimal(quote)
+  const openingPrice = new BenchmarkDecimal(price)
+  if (
+    !base.isFinite() ||
+    base.lt(0) ||
+    !other.isFinite() ||
+    other.lt(0) ||
+    !openingPrice.isFinite() ||
+    openingPrice.lte(0)
+  )
+    return undefined
+  const value = base.mul(openingPrice).plus(other)
+  if (value.lte(0)) return undefined
+  if (other.gt(0)) return { asset: value.div(openingPrice), quote: new BenchmarkDecimal(0) }
+  if (!openingMix) return undefined
+  const mixAsset = new BenchmarkDecimal(openingMix.asset)
+  const mixQuote = new BenchmarkDecimal(openingMix.quote)
+  if (!mixAsset.isFinite() || mixAsset.lte(0) || !mixQuote.isFinite() || mixQuote.lte(0))
+    return undefined
+  const scale = value.div(mixAsset.mul(openingPrice).plus(mixQuote))
+  return { asset: mixAsset.mul(scale), quote: mixQuote.mul(scale) }
+}
+
 /** The asset amount sold by the call, independent of its funding deposits. */
 export function getCoveredCallNotional(tokenId: bigint, positionSize: bigint) {
   if (
