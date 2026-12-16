@@ -122,7 +122,7 @@ describe('syncPositions - Position Data Storage', () => {
         timestamp: 1700000000n,
       }),
       getLogs: vi.fn().mockResolvedValue([]),
-      readContract: vi.fn().mockResolvedValue(MOCK_POOL_KEY_BYTES),
+      readContract: vi.fn().mockResolvedValue(1n),
       multicall: vi.fn().mockResolvedValue([]),
     } as unknown as PublicClient
 
@@ -143,6 +143,102 @@ describe('syncPositions - Position Data Storage', () => {
   })
 
   describe('Pool Metadata Storage', () => {
+    it.each([false, true])(
+      'skips history scans for an empty account (cached checkpoint: %s)',
+      async (cached) => {
+        vi.mocked(mockClient.readContract).mockResolvedValue(0n)
+        if (cached) {
+          vi.mocked(loadCheckpoint).mockResolvedValue({
+            chainId: TEST_CHAIN_ID,
+            poolAddress: TEST_POOL_ADDRESS,
+            account: TEST_ACCOUNT,
+            lastBlock: 900n,
+            lastBlockHash: TEST_BLOCK_HASH,
+            positionIds: [123n],
+            createdAt: 1n,
+          })
+          await storage.set(
+            getPositionsKey(TEST_CHAIN_ID, TEST_POOL_ADDRESS, TEST_ACCOUNT),
+            jsonSerializer.stringify([123n]),
+          )
+        }
+
+        const result = await syncPositions({
+          client: mockClient,
+          chainId: TEST_CHAIN_ID,
+          poolAddress: TEST_POOL_ADDRESS,
+          account: TEST_ACCOUNT,
+          storage,
+          toBlock: 950n,
+        })
+
+        expect(result.positionIds).toEqual([])
+        expect(result.lastSyncedBlock).toBe(950n)
+        expect(mockClient.readContract).toHaveBeenCalledWith(
+          expect.objectContaining({
+            functionName: 'numberOfLegs',
+            args: [TEST_ACCOUNT],
+            blockNumber: 950n,
+          }),
+        )
+        expect(getOpenPositionIds).not.toHaveBeenCalled()
+        expect(reconstructFromEvents).not.toHaveBeenCalled()
+        expect(mockClient.getLogs).not.toHaveBeenCalled()
+        expect(
+          await storage.get(getPositionsKey(TEST_CHAIN_ID, TEST_POOL_ADDRESS, TEST_ACCOUNT)),
+        ).toBe(jsonSerializer.stringify([]))
+      },
+    )
+
+    it.each([false, true])(
+      'discovers positions after a failed leg-count read (event reconstruction: %s)',
+      async (reconstruct) => {
+        vi.mocked(mockClient.readContract).mockRejectedValue(new Error('RPC unavailable'))
+        vi.mocked(getOpenPositionIds).mockResolvedValue(reconstruct ? null : [123n])
+        vi.mocked(reconstructFromEvents).mockResolvedValue({
+          openPositions: [123n],
+          closedPositions: [],
+          blocksScanned: 901n,
+          lastBlock: 1000n,
+          lastBlockHash: TEST_BLOCK_HASH,
+        })
+        vi.mocked(getPositions).mockResolvedValue({
+          positions: [],
+          _meta: {
+            blockNumber: 950n,
+            blockTimestamp: 1700000000n,
+            blockHash: TEST_BLOCK_HASH,
+          },
+        })
+
+        const result = await syncPositions({
+          client: mockClient,
+          chainId: TEST_CHAIN_ID,
+          poolAddress: TEST_POOL_ADDRESS,
+          account: TEST_ACCOUNT,
+          storage,
+          fromBlock: 100n,
+          toBlock: 950n,
+        })
+
+        expect(getOpenPositionIds).toHaveBeenCalledWith(
+          expect.objectContaining({ fromBlock: 100n, toBlock: 950n }),
+        )
+        expect(reconstructFromEvents).toHaveBeenCalledTimes(reconstruct ? 1 : 0)
+        expect(getPositions).toHaveBeenCalledWith(
+          expect.objectContaining({ tokenIds: [123n], blockNumber: 950n }),
+        )
+        expect(result.positionIds).toEqual([123n])
+        expect(result.positionCount).toBe(1n)
+        expect(saveCheckpoint).toHaveBeenCalledWith(
+          expect.objectContaining({ positionIds: [123n], lastBlock: 950n }),
+        )
+        expect(
+          await storage.get(getPositionsKey(TEST_CHAIN_ID, TEST_POOL_ADDRESS, TEST_ACCOUNT)),
+        ).toBe(jsonSerializer.stringify([123n]))
+      },
+    )
+
     it('should store full pool metadata on first sync', async () => {
       // Account has no events, no positions
       ;(mockClient.getLogs as Mock).mockResolvedValue([])

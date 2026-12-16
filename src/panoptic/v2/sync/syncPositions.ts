@@ -5,6 +5,7 @@
 
 import type { Address, Hash, PublicClient } from 'viem'
 
+import { panopticPoolV2Abi } from '../../../generated'
 import { PositionSnapshotNotFoundError, ProviderLagError, SyncTimeoutError } from '../errors'
 import { getPoolMetadata } from '../reads/pool'
 import { getPositions } from '../reads/position'
@@ -149,20 +150,29 @@ export async function syncPositions(params: SyncPositionsParams): Promise<SyncPo
 
   checkTimeout()
 
-  // Get authoritative position IDs from latest dispatch calldata.
-  // When resuming from a checkpoint, narrow the event scan window to avoid
-  // re-scanning the entire chain history on every incremental sync.
-  // Returns null when no dispatch event was found in the scanned range,
-  // or [] when a dispatch was found with an empty position list.
-  const snapshotResult = await getOpenPositionIds({
-    client,
-    chainId,
-    poolAddress,
-    account,
-    storage,
-    lastDispatchTxHash: snapshotTxHash,
-    fromBlock: checkpoint?.lastBlock ?? params.fromBlock,
-  })
+  // A zero on-chain leg count proves the account is empty without scanning its history.
+  const legCount = await client
+    .readContract({
+      address: poolAddress,
+      abi: panopticPoolV2Abi,
+      functionName: 'numberOfLegs',
+      args: [account],
+      blockNumber: toBlock,
+    })
+    .catch(() => null)
+  const snapshotResult =
+    legCount === 0n
+      ? []
+      : await getOpenPositionIds({
+          client,
+          chainId,
+          poolAddress,
+          account,
+          storage,
+          lastDispatchTxHash: snapshotTxHash,
+          fromBlock: checkpoint?.lastBlock ?? params.fromBlock,
+          toBlock,
+        })
 
   // An explicit empty array is an authoritative snapshot. With no usable
   // snapshot, reconstruct the complete history from account-indexed events:
