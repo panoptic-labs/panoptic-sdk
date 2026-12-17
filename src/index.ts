@@ -512,6 +512,11 @@ export {
   readVaultHedgeBook,
   valueVaultHedgeGas,
 } from './hypoVault/hedgeGainQuote'
+export type { CompiledVaultPoolPolicy } from './hypoVault/hypoVaultManagerArtifacts/compileVaultPoolPolicy'
+export {
+  MAINNET_USDC_V21_ARTIFACTS,
+  MAINNET_WETH_V21_ARTIFACTS,
+} from './hypoVault/hypoVaultManagerArtifacts/mainnetV21Artifacts'
 export {
   MAINNET_USDC_REPLACEMENT_ARTIFACTS,
   MAINNET_WETH_REPLACEMENT_ARTIFACTS,

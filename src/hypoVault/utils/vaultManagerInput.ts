@@ -450,6 +450,7 @@ export function getVaultCandidatePoolInfos(
           ...generations.next.poolInfos,
           ...generations.current.poolInfos,
           ...generations.replacement.poolInfos,
+          ...generations.v21.poolInfos,
         ]),
     ...robinhoodGenerations.flatMap((generation) => generation.poolInfos),
   ]

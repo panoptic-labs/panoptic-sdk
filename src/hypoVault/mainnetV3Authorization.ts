@@ -11,6 +11,7 @@ import { getBlockNumber, readContract } from 'viem/actions'
 import { HypoVaultManagerWithMerkleVerificationAbi } from '../abis/HypoVaultManagerWithMerkleVerification'
 import { PanopticVaultAccountantAbi } from '../abis/PanopticVaultAccountant'
 import { MAINNET_CHAIN_ID, requireChainDeployment } from './chainDeployments'
+import type { CompiledVaultPoolPolicy } from './hypoVaultManagerArtifacts/compileVaultPoolPolicy'
 import {
   MainnetUSDCPLPPreviousStrategistLeaves,
   MainnetUSDCPLPStrategistLeaves,
@@ -22,6 +23,10 @@ import {
   MainnetUSDCPLPVaultPoolInfos,
 } from './hypoVaultManagerArtifacts/MainnetUSDCPLPVaultPoolInfos'
 import {
+  MAINNET_USDC_V21_ARTIFACTS,
+  MAINNET_WETH_V21_ARTIFACTS,
+} from './hypoVaultManagerArtifacts/mainnetV21Artifacts'
+import {
   MainnetWETHPLPPreviousStrategistLeaves,
   MainnetWETHPLPStrategistLeaves,
   MainnetWETHPLPV3AuthorizedStrategistLeaves,
@@ -31,6 +36,7 @@ import {
   MainnetWETHPLPV3AuthorizedVaultPoolInfos,
   MainnetWETHPLPVaultPoolInfos,
 } from './hypoVaultManagerArtifacts/MainnetWETHPLPVaultPoolInfos'
+import { MAINNET_USDC_WETH_5BPS_V3_POOL_INFO } from './hypoVaultManagerArtifacts/poolInfosConfig'
 import {
   MAINNET_USDC_REPLACEMENT_ARTIFACTS,
   MAINNET_WETH_REPLACEMENT_ARTIFACTS,
@@ -53,7 +59,7 @@ const POOL_INFO_ARRAY_ABI = {
   ],
 } as const
 
-export type MainnetV3AuthorizationVersion = 'previous' | 'next' | 'v3-only' | 'replacement'
+export type MainnetV3AuthorizationVersion = 'previous' | 'next' | 'v3-only' | 'replacement' | 'v2.1'
 
 export type MainnetV3AuthorizationArtifacts = {
   readonly version: MainnetV3AuthorizationVersion
@@ -62,6 +68,7 @@ export type MainnetV3AuthorizationArtifacts = {
   readonly strategistLeaves: StrategistLeavesArtifact
   readonly poolHash: Hex
   readonly manageRoot: Hex
+  readonly automation: CompiledVaultPoolPolicy['automation']
 }
 
 type AuthorizationGeneration = Omit<MainnetV3AuthorizationArtifacts, 'blockNumber' | 'version'>
@@ -75,6 +82,7 @@ type VaultTransition = {
   readonly next: AuthorizationGeneration
   readonly current: AuthorizationGeneration
   readonly replacement: AuthorizationGeneration
+  readonly v21: AuthorizationGeneration
   readonly generations: readonly (AuthorizationGeneration & {
     readonly version: MainnetV3AuthorizationVersion
   })[]
@@ -88,6 +96,7 @@ function createVaultTransition(transition: Omit<VaultTransition, 'generations'>)
       { version: 'next', ...transition.next },
       { version: 'v3-only', ...transition.current },
       { version: 'replacement', ...transition.replacement },
+      { version: 'v2.1', ...transition.v21 },
     ],
   }
 }
@@ -111,12 +120,18 @@ function hashPoolInfos(poolInfos: readonly PoolInfo[]): Hex {
 function generation(
   poolInfos: readonly PoolInfo[],
   strategistLeaves: StrategistLeavesArtifact,
+  automation?: CompiledVaultPoolPolicy['automation'],
 ): AuthorizationGeneration {
+  const primaryPoolInfo = poolInfos[0]
+  if (primaryPoolInfo === undefined) {
+    throw new Error('Mainnet authorization generation requires a pool')
+  }
   return {
     poolInfos,
     strategistLeaves,
     poolHash: hashPoolInfos(poolInfos),
     manageRoot: strategistLeaves.metadata.ManageRoot,
+    automation: automation ?? { primaryPool: primaryPoolInfo.pool, windDownPools: [] },
   }
 }
 
@@ -133,11 +148,20 @@ const MAINNET_V3_AUTHORIZATION_TRANSITIONS: readonly VaultTransition[] = [
     next: generation(
       MainnetWETHPLPV3AuthorizedVaultPoolInfos.poolInfos,
       MainnetWETHPLPV3AuthorizedStrategistLeaves,
+      {
+        primaryPool: MAINNET_USDC_WETH_5BPS_V3_POOL_INFO.pool,
+        windDownPools: [],
+      },
     ),
     current: generation(MainnetWETHPLPVaultPoolInfos.poolInfos, MainnetWETHPLPStrategistLeaves),
     replacement: generation(
       MAINNET_WETH_REPLACEMENT_ARTIFACTS.vaultPoolInfos.poolInfos,
       MAINNET_WETH_REPLACEMENT_ARTIFACTS.strategistLeaves,
+    ),
+    v21: generation(
+      MAINNET_WETH_V21_ARTIFACTS.vaultPoolInfos.poolInfos,
+      MAINNET_WETH_V21_ARTIFACTS.strategistLeaves,
+      MAINNET_WETH_V21_ARTIFACTS.automation,
     ),
   }),
   createVaultTransition({
@@ -152,11 +176,20 @@ const MAINNET_V3_AUTHORIZATION_TRANSITIONS: readonly VaultTransition[] = [
     next: generation(
       MainnetUSDCPLPV3AuthorizedVaultPoolInfos.poolInfos,
       MainnetUSDCPLPV3AuthorizedStrategistLeaves,
+      {
+        primaryPool: MAINNET_USDC_WETH_5BPS_V3_POOL_INFO.pool,
+        windDownPools: [],
+      },
     ),
     current: generation(MainnetUSDCPLPVaultPoolInfos.poolInfos, MainnetUSDCPLPStrategistLeaves),
     replacement: generation(
       MAINNET_USDC_REPLACEMENT_ARTIFACTS.vaultPoolInfos.poolInfos,
       MAINNET_USDC_REPLACEMENT_ARTIFACTS.strategistLeaves,
+    ),
+    v21: generation(
+      MAINNET_USDC_V21_ARTIFACTS.vaultPoolInfos.poolInfos,
+      MAINNET_USDC_V21_ARTIFACTS.strategistLeaves,
+      MAINNET_USDC_V21_ARTIFACTS.automation,
     ),
   }),
 ] as const
@@ -185,7 +218,7 @@ export function getMainnetV3AuthorizationGenerations({
 }: {
   chainId: number
   vaultAddress: Address
-}): Pick<VaultTransition, 'previous' | 'next' | 'current' | 'replacement'> | null {
+}): Pick<VaultTransition, 'previous' | 'next' | 'current' | 'replacement' | 'v21'> | null {
   const transition = findTransition(chainId, vaultAddress)
   return transition === null
     ? null
@@ -194,6 +227,7 @@ export function getMainnetV3AuthorizationGenerations({
         next: transition.next,
         current: transition.current,
         replacement: transition.replacement,
+        v21: transition.v21,
       }
 }
 

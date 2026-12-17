@@ -111,7 +111,7 @@ describe('mainnet v3 authorization transition', () => {
     )
   })
 
-  it.each(['current', 'next', 'previous', 'replacement'] as const)(
+  it.each(['current', 'next', 'previous', 'replacement', 'v21'] as const)(
     'selects the %s generation atomically',
     async (version) => {
       const generations = getMainnetV3AuthorizationGenerations({
@@ -128,10 +128,13 @@ describe('mainnet v3 authorization transition', () => {
         vaultAddress,
       })
 
-      expect(resolved?.version).toBe(version === 'current' ? 'v3-only' : version)
+      expect(resolved?.version).toBe(
+        version === 'current' ? 'v3-only' : version === 'v21' ? 'v2.1' : version,
+      )
       expect(resolved?.blockNumber).toBe(blockNumber)
-      expect(resolved?.poolInfos).toHaveLength(version === 'next' ? 2 : 1)
+      expect(resolved?.poolInfos).toHaveLength(version === 'next' || version === 'v21' ? 2 : 1)
       expect(resolved?.strategistLeaves.metadata.ManageRoot).toBe(generation.manageRoot)
+      expect(resolved?.automation).toEqual(generation.automation)
     },
   )
 
@@ -154,6 +157,55 @@ describe('mainnet v3 authorization transition', () => {
       }),
     ).rejects.toThrow('Unsupported or inconsistent mainnet v3 authorization state')
   })
+
+  it.each(Object.values(deployment.hypovault.vaults))(
+    'selects the new primary only for the complete v2.1 root/hash pair for %s',
+    async (vaultAddress) => {
+      const generations = getMainnetV3AuthorizationGenerations({
+        chainId: MAINNET_CHAIN_ID,
+        vaultAddress,
+      })
+      if (generations === null) throw new Error('Missing mainnet generation')
+      const { replacement, v21 } = generations
+      const before = await resolveMainnetV3AuthorizationArtifacts({
+        viemClient: clientForState(replacement),
+        chainId: MAINNET_CHAIN_ID,
+        vaultAddress,
+      })
+      const after = await resolveMainnetV3AuthorizationArtifacts({
+        viemClient: clientForState(v21),
+        chainId: MAINNET_CHAIN_ID,
+        vaultAddress,
+      })
+
+      expect(before?.automation).toEqual({
+        primaryPool: '0x00000000000E98f6c5aE16835bAdF2f7cC0d49D7',
+        windDownPools: [],
+      })
+      expect(after?.automation).toEqual({
+        primaryPool: '0x00000000000011a63e9aDe4C4983F3Da97D2ca9D',
+        windDownPools: ['0x00000000000E98f6c5aE16835bAdF2f7cC0d49D7'],
+      })
+      expect(after?.poolInfos.map(({ maxPriceDeviation }) => maxPriceDeviation)).toEqual([250, 250])
+      expect(after?.poolHash).toBe(
+        '0x010bb94c6f5f7e4abaa7f9dcd3cf63e4e79a1dd8720139e139d0918bbc3ce546',
+      )
+      expect(after?.poolInfos[0]?.pool).toBe(before?.automation.primaryPool)
+
+      for (const state of [
+        { poolHash: replacement.poolHash, manageRoot: v21.manageRoot },
+        { poolHash: v21.poolHash, manageRoot: replacement.manageRoot },
+      ]) {
+        await expect(
+          resolveMainnetV3AuthorizationArtifacts({
+            viemClient: clientForState(state),
+            chainId: MAINNET_CHAIN_ID,
+            vaultAddress,
+          }),
+        ).rejects.toThrow('Unsupported or inconsistent')
+      }
+    },
+  )
 
   it.each([
     [

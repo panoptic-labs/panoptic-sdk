@@ -118,6 +118,7 @@ describe('vault pool generation selection', () => {
   })
 
   it('keeps candidates for pools from every recognized generation', () => {
+    const poolC = { ...poolB, pool: '0x0000000000000000000000000000000000000030' as const }
     getAuthorizationGenerationsMock.mockReset()
     getHistoricalPoolConfigurationsMock.mockReset()
     getHistoricalPoolConfigurationsMock.mockReturnValue(null)
@@ -126,9 +127,10 @@ describe('vault pool generation selection', () => {
       next: { poolInfos: [poolA, poolB] },
       current: { poolInfos: [poolB] },
       replacement: { poolInfos: [poolB] },
+      v21: { poolInfos: [poolB, poolC] },
     })
 
-    expect(getVaultCandidatePoolInfos(vaultAddress, 1)).toEqual([poolA, poolB])
+    expect(getVaultCandidatePoolInfos(vaultAddress, 1)).toEqual([poolA, poolB, poolC])
   })
 
   it('uses historical pool metadata before the Robinhood vault deployment block', async () => {
