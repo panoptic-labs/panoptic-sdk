@@ -117,10 +117,8 @@ export async function recoverSnapshotWithStatus(
     if (!isRangeLimitError(error)) throw error
   }
 
-  // Fallback for providers that cap getLogs block range: scan newest-to-oldest
-  // in 10k-block windows and stop at the first window that yields a snapshot.
+  // A newer position event invalidates older snapshots even if its calldata is opaque.
   let windowToBlock = latestBlock
-  let sawEvents = false
   while (true) {
     const windowFromBlock =
       windowToBlock - searchFromBlock + 1n > LOG_SCAN_WINDOW
@@ -134,16 +132,19 @@ export async function recoverSnapshotWithStatus(
       fromBlock: windowFromBlock,
       toBlock: windowToBlock,
     })
-    if (events.length > 0) sawEvents = true
-    const snapshot = await recoverSnapshotFromEvents({ client, account, events })
-    if (snapshot) return { snapshot, sawEvents }
+    if (events.length > 0) {
+      return {
+        snapshot: await recoverSnapshotFromEvents({ client, account, events }),
+        sawEvents: true,
+      }
+    }
 
     if (windowFromBlock === searchFromBlock) break
     windowToBlock = windowFromBlock - 1n
   }
 
   // No snapshot found
-  return { snapshot: null, sawEvents }
+  return { snapshot: null, sawEvents: false }
 }
 
 /**
@@ -286,55 +287,39 @@ async function recoverSnapshotFromEvents(params: {
 }): Promise<SnapshotRecoveryResult | null> {
   const { client, account, events } = params
 
-  // Combine and sort by block number (descending) to get most recent first
-  const allEvents = events.filter(isSnapshotCandidateEvent).sort((a, b) => {
-    const blockDiff = Number(b.blockNumber - a.blockNumber)
-    if (blockDiff !== 0) return blockDiff
-    return Number(b.logIndex - a.logIndex)
-  })
-
-  // Deduplicate by transaction hash — multiple events from the same tx
-  // (e.g. OptionMinted for each leg) would produce duplicate entries
-  const seen = new Set<string>()
-  const uniqueEvents = allEvents.filter((e) => {
-    if (seen.has(e.transactionHash)) return false
-    seen.add(e.transactionHash)
-    return true
-  })
-
-  // Find the most recent transaction with position data
-  for (const event of uniqueEvents) {
-    try {
-      const [tx, block] = await Promise.all([
-        client.getTransaction({ hash: event.transactionHash }),
-        client.getBlock({ blockNumber: event.blockNumber }),
-      ])
-
-      // A single tx (e.g. a force-exercise multicall) can embed several
-      // dispatch/dispatchFrom calls — the exercisor's own dispatch alongside the
-      // victim's dispatchFrom. Select a strict account match first, then allow a
-      // plain dispatch only because this tx came from an account-indexed event.
-      const candidates = decodeAllDispatchCalldata(tx.input)
-      const decoded =
-        selectDispatchForAccount(candidates, account, tx.from) ??
-        selectDispatchProvenByAccountEvent(candidates)
-      if (!decoded) {
-        continue
-      }
-
-      return {
-        success: true,
-        positionIds: decoded.positionIds,
-        blockNumber: event.blockNumber,
-        blockHash: block.hash,
-        transactionHash: event.transactionHash,
-      }
-    } catch {
-      // Transaction fetch failed, continue
+  let latest: SnapshotCandidateEvent | undefined
+  for (const event of events) {
+    if (!isSnapshotCandidateEvent(event)) continue
+    if (
+      !latest ||
+      event.blockNumber > latest.blockNumber ||
+      (event.blockNumber === latest.blockNumber && event.logIndex > latest.logIndex)
+    ) {
+      latest = event
     }
   }
+  if (!latest) return null
 
-  return null
+  try {
+    const [tx, block] = await Promise.all([
+      client.getTransaction({ hash: latest.transactionHash }),
+      client.getBlock({ blockNumber: latest.blockNumber }),
+    ])
+    const candidates = decodeAllDispatchCalldata(tx.input)
+    const decoded =
+      selectDispatchForAccount(candidates, account, tx.from) ??
+      selectDispatchProvenByAccountEvent(candidates)
+    if (!decoded) return null
+    return {
+      success: true,
+      positionIds: decoded.positionIds,
+      blockNumber: latest.blockNumber,
+      blockHash: block.hash,
+      transactionHash: latest.transactionHash,
+    }
+  } catch {
+    return null
+  }
 }
 
 function isSnapshotCandidateEvent(event: SnapshotEventLog): event is SnapshotCandidateEvent {

@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { panopticPoolV2Abi } from '../../../generated'
 import { createMemoryStorage, getPositionsKey, jsonSerializer } from '../storage'
 import { countLegs } from '../tokenId/encoding'
-import { getOpenPositionIds } from './getTrackedPositionIds'
+import { getOpenPositionIds, getSnapshotPositionIds } from './getTrackedPositionIds'
 
 const POOL = '0x00000000563b70d704f4c6675a5f6ac989fbae13' as Address
 const ACCOUNT = '0x236d0558f06cd60780b232d4Ec4c92d2cb7e4D18' as Address
@@ -26,20 +26,17 @@ function dispatchInput(positionIds: bigint[]) {
   })
 }
 
-const STALE_LIST = [11n, 22n, 33n]
-const LIVE_LIST = [11n, 22n]
+const SINGLE = 0x1e0031600303000a0888e6a0c2ddn
+const STRADDLE = 0xf003156a7030f003156a103000a0888e6a0c2ddn
+const EXERCISED = 0xf0031696303000a0888e6a0c2ddn
+const LIVE_LIST = [SINGLE, STRADDLE]
+const STALE_LIST = [EXERCISED, STRADDLE]
 
-/**
- * Build a mock client. `readContractLive` controls whether the fast-path
- * validation call (`getFullPositionsData`) succeeds or reverts; `onChainLegCount`
- * overrides `numberOfLegs` (defaults to `STALE_LIST`'s leg count).
- */
-function createClient(readContractLive: boolean, onChainLegCount?: bigint) {
-  const expectedStaleLegs = STALE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
+function createClient(staleList: bigint[] = STALE_LIST, closedId?: bigint) {
   const getTransaction = vi.fn(async ({ hash }: { hash: Hash }) => {
     // Fast path: the stored (possibly stale) dispatch tx.
     if (hash === STALE_HASH) {
-      return { blockNumber: 19_000n, from: ACCOUNT, to: POOL, input: dispatchInput(STALE_LIST) }
+      return { blockNumber: 19_000n, from: ACCOUNT, to: POOL, input: dispatchInput(staleList) }
     }
     // Event-scan path: the authoritative most-recent dispatch.
     return { blockNumber: 19_500n, from: ACCOUNT, to: POOL, input: dispatchInput(LIVE_LIST) }
@@ -49,13 +46,20 @@ function createClient(readContractLive: boolean, onChainLegCount?: bigint) {
     getBlockNumber: vi.fn(async () => 30_000n),
     getBlock: vi.fn(async () => ({ hash: BLOCK_HASH })),
     getTransaction,
-    readContract: vi.fn(async ({ functionName }: { functionName?: string }) => {
-      if (functionName === 'numberOfLegs') {
-        return onChainLegCount ?? expectedStaleLegs
-      }
-      if (!readContractLive) throw new Error('execution reverted')
-      return [0n, 0n, [], [], []]
-    }),
+    readContract: vi.fn(
+      async ({
+        functionName,
+        args,
+      }: {
+        functionName: string
+        args: [Address, boolean, bigint[]]
+      }) => {
+        if (functionName === 'numberOfLegs') return 3n
+        if (closedId !== undefined && args[2].includes(closedId))
+          throw new Error('PositionNotOwned')
+        return [0n, 0n, [], [], []]
+      },
+    ),
     getLogs: vi.fn(async ({ event }: { event: { name: string } }) => {
       if (event.name === 'OptionMinted') {
         return [{ transactionHash: EVENT_TX_HASH, blockNumber: 19_500n, logIndex: 0 }]
@@ -71,7 +75,7 @@ function createClient(readContractLive: boolean, onChainLegCount?: bigint) {
 
 describe('getOpenPositionIds', () => {
   it('accepts the fast-path list when it is still live on-chain', async () => {
-    const client = createClient(true)
+    const client = createClient()
 
     const ids = await getOpenPositionIds({
       client,
@@ -93,8 +97,7 @@ describe('getOpenPositionIds', () => {
   })
 
   it('falls back to the event scan when the fast-path list is incomplete (leg count mismatch)', async () => {
-    const staleLegs = STALE_LIST.reduce((sum, id) => sum + countLegs(id), 0n)
-    const client = createClient(true, staleLegs + 1n)
+    const client = createClient([SINGLE])
 
     const ids = await getOpenPositionIds({
       client,
@@ -110,7 +113,7 @@ describe('getOpenPositionIds', () => {
   })
 
   it('falls back to the event scan when the fast-path list is stale (reverts)', async () => {
-    const client = createClient(false)
+    const client = createClient(STALE_LIST, EXERCISED)
 
     const ids = await getOpenPositionIds({
       client,
@@ -124,6 +127,105 @@ describe('getOpenPositionIds', () => {
     // Stale list discarded; authoritative on-chain list returned instead.
     expect(ids).toEqual(LIVE_LIST)
     expect((client as unknown as { getLogs: ReturnType<typeof vi.fn> }).getLogs).toHaveBeenCalled()
+  })
+
+  it('rebuilds the vault list after opaque force-exercises and verifies it at the scan head', async () => {
+    const exercisedStraddle = 0xf0031e8e7030f0031e8e103000a0888e6a0c2ddn
+    const live = [...LIVE_LIST, 0x31ee8003000a0888e6a0c2ddn, 0x31b64203000a0888e6a0c2ddn]
+    const before = [EXERCISED, ...live, exercisedStraddle]
+    const storage = createMemoryStorage()
+    const key = getPositionsKey(1n, POOL, ACCOUNT)
+    await storage.set(key, jsonSerializer.stringify(before))
+    const burns = [exercisedStraddle, EXERCISED].map((tokenId, index) => ({
+      transactionHash: index === 0 ? EVENT_TX_HASH : BLOCK_HASH,
+      blockNumber: index === 0 ? 26_650_796n : 26_650_800n,
+      logIndex: 1,
+      args: { tokenId, positionSize: 100n },
+    }))
+    const getLogs = vi.fn(async ({ event }: { event: { name: string } }) => {
+      if (event.name === 'OptionMinted') {
+        return before.map((tokenId, logIndex) => ({
+          transactionHash: STALE_HASH,
+          blockNumber: 26_649_672n,
+          logIndex,
+          args: { tokenId, balanceData: 100n },
+        }))
+      }
+      if (event.name === 'OptionBurnt') return burns
+      if (event.name === 'ForcedExercised') return burns.map((burn) => ({ ...burn, logIndex: 2 }))
+      return []
+    })
+    const getTransaction = vi.fn(async ({ hash }: { hash: Hash }) => ({
+      from: ACCOUNT,
+      input: hash === STALE_HASH ? dispatchInput(before) : '0x304f312f',
+    }))
+    const readContract = vi.fn(async ({ functionName }: { functionName: string }) =>
+      functionName === 'numberOfLegs' ? 5n : [0n, 0n, [], [], []],
+    )
+    const blockNumber = 26_652_066n
+    const client = {
+      getBlockNumber: vi.fn(async () => blockNumber),
+      getBlock: vi.fn(async () => ({ hash: BLOCK_HASH })),
+      getLogs,
+      getTransaction,
+      readContract,
+    } as unknown as PublicClient
+
+    const ids = await getOpenPositionIds({
+      client,
+      chainId: 1n,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      storage,
+      fromBlock: 26_173_664n,
+    })
+
+    expect(ids).toEqual(live)
+    expect(await storage.get(key)).toEqual(jsonSerializer.stringify(live))
+    expect(getTransaction).toHaveBeenCalledTimes(1)
+    expect(getTransaction).toHaveBeenCalledWith({ hash: BLOCK_HASH })
+    expect(client.getBlockNumber).toHaveBeenCalledTimes(1)
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        functionName: 'getFullPositionsData',
+        args: [ACCOUNT, false, live],
+        blockNumber,
+      }),
+    )
+    for (const [request] of getLogs.mock.calls) {
+      expect(request).toMatchObject({ fromBlock: 26_173_664n, toBlock: blockNumber })
+    }
+  })
+
+  it('rejects a same-leg-count snapshot and an incomplete replay without overwriting storage', async () => {
+    const client = createClient(STALE_LIST, SINGLE)
+    const storage = createMemoryStorage()
+    const key = getPositionsKey(1n, POOL, ACCOUNT)
+    await storage.set(key, jsonSerializer.stringify(STALE_LIST))
+    vi.mocked(client.getLogs).mockImplementation(async ({ event }) =>
+      event?.name === 'OptionMinted'
+        ? [
+            {
+              transactionHash: EVENT_TX_HASH,
+              blockNumber: 19_500n,
+              logIndex: 0,
+              args: { tokenId: STRADDLE, balanceData: 100n },
+            },
+          ]
+        : [],
+    )
+    await expect(
+      getOpenPositionIds({
+        client,
+        chainId: 1n,
+        poolAddress: POOL,
+        account: ACCOUNT,
+        storage,
+        fromBlock: 19_000n,
+        toBlock: 30_000n,
+      }),
+    ).rejects.toThrow('Incomplete position history')
+    expect(await storage.get(key)).toBe(jsonSerializer.stringify(STALE_LIST))
   })
 
   it('reuses live cached positions when incremental scan finds no new events and leg count matches', async () => {
@@ -184,7 +286,7 @@ describe('getOpenPositionIds', () => {
       readContract,
     } as unknown as PublicClient
 
-    const ids = await getOpenPositionIds({
+    const ids = await getSnapshotPositionIds({
       client,
       chainId: 1n,
       poolAddress: POOL,
@@ -192,6 +294,7 @@ describe('getOpenPositionIds', () => {
       storage,
       fromBlock: 29_999n,
       toBlock: 30_000n,
+      legCount: expectedLegs,
     })
 
     expect(ids).toBeNull()
@@ -214,7 +317,7 @@ describe('getOpenPositionIds', () => {
       readContract,
     } as unknown as PublicClient
 
-    const ids = await getOpenPositionIds({
+    const ids = await getSnapshotPositionIds({
       client,
       chainId: 1n,
       poolAddress: POOL,
@@ -222,6 +325,7 @@ describe('getOpenPositionIds', () => {
       storage,
       fromBlock: 29_999n,
       toBlock: 30_000n,
+      legCount: expectedLegs + 1n,
     })
 
     expect(ids).toBeNull()

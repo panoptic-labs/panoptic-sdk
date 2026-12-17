@@ -6,14 +6,20 @@
 import type { Address, Hash, PublicClient } from 'viem'
 
 import { panopticPoolV2Abi } from '../../../generated'
-import { PositionSnapshotNotFoundError, ProviderLagError, SyncTimeoutError } from '../errors'
+import {
+  PanopticError,
+  PositionSnapshotNotFoundError,
+  ProviderLagError,
+  SyncTimeoutError,
+} from '../errors'
 import { getPoolMetadata } from '../reads/pool'
 import { getPositions } from '../reads/position'
 import type { StorageAdapter } from '../storage'
 import { getPoolMetaKey, getPositionMetaKey, getPositionsKey, jsonSerializer } from '../storage'
+import { countLegs } from '../tokenId/encoding'
 import type { StoredPoolMeta, StoredPositionData } from '../types'
 import { getPoolDeploymentBlock, reconstructFromEvents } from './eventReconstruction'
-import { getOpenPositionIds } from './getTrackedPositionIds'
+import { getSnapshotPositionIds } from './getTrackedPositionIds'
 import { detectReorg, loadCheckpoint, saveCheckpoint } from './reorgHandling'
 
 /**
@@ -151,19 +157,17 @@ export async function syncPositions(params: SyncPositionsParams): Promise<SyncPo
   checkTimeout()
 
   // A zero on-chain leg count proves the account is empty without scanning its history.
-  const legCount = await client
-    .readContract({
-      address: poolAddress,
-      abi: panopticPoolV2Abi,
-      functionName: 'numberOfLegs',
-      args: [account],
-      blockNumber: toBlock,
-    })
-    .catch(() => null)
+  const legCount = await client.readContract({
+    address: poolAddress,
+    abi: panopticPoolV2Abi,
+    functionName: 'numberOfLegs',
+    args: [account],
+    blockNumber: toBlock,
+  })
   const snapshotResult =
     legCount === 0n
       ? []
-      : await getOpenPositionIds({
+      : await getSnapshotPositionIds({
           client,
           chainId,
           poolAddress,
@@ -172,6 +176,7 @@ export async function syncPositions(params: SyncPositionsParams): Promise<SyncPo
           lastDispatchTxHash: snapshotTxHash,
           fromBlock: checkpoint?.lastBlock ?? params.fromBlock,
           toBlock,
+          legCount,
         })
 
   // An explicit empty array is an authoritative snapshot. With no usable
@@ -207,6 +212,11 @@ export async function syncPositions(params: SyncPositionsParams): Promise<SyncPo
       },
     })
     positionIds = reconstruction.openPositions
+    if (positionIds.reduce((sum, id) => sum + countLegs(id), 0n) !== legCount) {
+      throw new PanopticError(
+        `Incomplete position history for ${account} in pool ${poolAddress} at block ${toBlock}`,
+      )
+    }
   } else {
     positionIds = snapshotResult
   }
@@ -241,6 +251,11 @@ export async function syncPositions(params: SyncPositionsParams): Promise<SyncPo
       tokenIds: positionIds,
       blockNumber: toBlock,
     })
+    if (positions.length !== positionIds.length) {
+      throw new PanopticError(
+        `Incomplete position data for ${account} in pool ${poolAddress} at block ${toBlock}: expected ${positionIds.length}, received ${positions.length}`,
+      )
+    }
 
     for (const pos of positions) {
       const positionMetaKey = getPositionMetaKey(chainId, poolAddress, pos.tokenId)

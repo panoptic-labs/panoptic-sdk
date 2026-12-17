@@ -18,7 +18,7 @@ import {
 } from '../storage'
 import type { StoredPoolMeta, StoredPositionData, TokenIdLeg } from '../types'
 import { getPoolDeploymentBlock, reconstructFromEvents } from './eventReconstruction'
-import { getOpenPositionIds } from './getTrackedPositionIds'
+import { getSnapshotPositionIds } from './getTrackedPositionIds'
 import { detectReorg, loadCheckpoint, saveCheckpoint } from './reorgHandling'
 // Import after mocking
 import { syncPositions } from './syncPositions'
@@ -33,7 +33,7 @@ vi.mock('../reads/pool', () => ({
 }))
 
 vi.mock('./getTrackedPositionIds', () => ({
-  getOpenPositionIds: vi.fn(),
+  getSnapshotPositionIds: vi.fn(),
 }))
 
 vi.mock('./eventReconstruction', () => ({
@@ -128,7 +128,7 @@ describe('syncPositions - Position Data Storage', () => {
 
     // Default mock implementations
     ;(loadCheckpoint as Mock).mockResolvedValue(null)
-    ;(getOpenPositionIds as Mock).mockResolvedValue([])
+    ;(getSnapshotPositionIds as Mock).mockResolvedValue([])
     ;(reconstructFromEvents as Mock).mockResolvedValue({
       openPositions: [],
       closedPositions: [],
@@ -181,7 +181,7 @@ describe('syncPositions - Position Data Storage', () => {
             blockNumber: 950n,
           }),
         )
-        expect(getOpenPositionIds).not.toHaveBeenCalled()
+        expect(getSnapshotPositionIds).not.toHaveBeenCalled()
         expect(reconstructFromEvents).not.toHaveBeenCalled()
         expect(mockClient.getLogs).not.toHaveBeenCalled()
         expect(
@@ -190,28 +190,14 @@ describe('syncPositions - Position Data Storage', () => {
       },
     )
 
-    it.each([false, true])(
-      'discovers positions after a failed leg-count read (event reconstruction: %s)',
-      async (reconstruct) => {
-        vi.mocked(mockClient.readContract).mockRejectedValue(new Error('RPC unavailable'))
-        vi.mocked(getOpenPositionIds).mockResolvedValue(reconstruct ? null : [123n])
-        vi.mocked(reconstructFromEvents).mockResolvedValue({
-          openPositions: [123n],
-          closedPositions: [],
-          blocksScanned: 901n,
-          lastBlock: 1000n,
-          lastBlockHash: TEST_BLOCK_HASH,
-        })
-        vi.mocked(getPositions).mockResolvedValue({
-          positions: [],
-          _meta: {
-            blockNumber: 950n,
-            blockTimestamp: 1700000000n,
-            blockHash: TEST_BLOCK_HASH,
-          },
-        })
+    it('leaves storage and the checkpoint untouched when the leg count is unavailable', async () => {
+      const error = new Error('RPC unavailable')
+      vi.mocked(mockClient.readContract).mockRejectedValue(error)
+      vi.mocked(getSnapshotPositionIds).mockResolvedValue(null)
+      const write = vi.spyOn(storage, 'set')
 
-        const result = await syncPositions({
+      await expect(
+        syncPositions({
           client: mockClient,
           chainId: TEST_CHAIN_ID,
           poolAddress: TEST_POOL_ADDRESS,
@@ -219,25 +205,13 @@ describe('syncPositions - Position Data Storage', () => {
           storage,
           fromBlock: 100n,
           toBlock: 950n,
-        })
+        }),
+      ).rejects.toBe(error)
 
-        expect(getOpenPositionIds).toHaveBeenCalledWith(
-          expect.objectContaining({ fromBlock: 100n, toBlock: 950n }),
-        )
-        expect(reconstructFromEvents).toHaveBeenCalledTimes(reconstruct ? 1 : 0)
-        expect(getPositions).toHaveBeenCalledWith(
-          expect.objectContaining({ tokenIds: [123n], blockNumber: 950n }),
-        )
-        expect(result.positionIds).toEqual([123n])
-        expect(result.positionCount).toBe(1n)
-        expect(saveCheckpoint).toHaveBeenCalledWith(
-          expect.objectContaining({ positionIds: [123n], lastBlock: 950n }),
-        )
-        expect(
-          await storage.get(getPositionsKey(TEST_CHAIN_ID, TEST_POOL_ADDRESS, TEST_ACCOUNT)),
-        ).toBe(jsonSerializer.stringify([123n]))
-      },
-    )
+      expect(reconstructFromEvents).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+      expect(saveCheckpoint).not.toHaveBeenCalled()
+    })
 
     it('should store full pool metadata on first sync', async () => {
       // Account has no events, no positions
@@ -316,8 +290,8 @@ describe('syncPositions - Position Data Storage', () => {
 
   describe('Position Data Storage', () => {
     it('reconstructs event history when manager calldata has no position snapshot', async () => {
-      const tokenId = 123n
-      ;(getOpenPositionIds as Mock).mockResolvedValue(null)
+      const tokenId = 0x1e0031600303000a0888e6a0c2ddn
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue(null)
       ;(reconstructFromEvents as Mock).mockResolvedValue({
         openPositions: [tokenId],
         closedPositions: [],
@@ -376,8 +350,8 @@ describe('syncPositions - Position Data Storage', () => {
       )
     })
 
-    it('uses the pool deployment block when reconstruction has no explicit fromBlock', async () => {
-      ;(getOpenPositionIds as Mock).mockResolvedValue(null)
+    it('rebuilds from deployment and rejects incomplete history before saving a checkpoint', async () => {
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue(null)
       ;(getPoolDeploymentBlock as Mock).mockResolvedValue(321n)
       ;(reconstructFromEvents as Mock).mockResolvedValue({
         openPositions: [],
@@ -387,14 +361,16 @@ describe('syncPositions - Position Data Storage', () => {
         lastBlockHash: TEST_BLOCK_HASH,
       })
 
-      await syncPositions({
-        client: mockClient,
-        chainId: TEST_CHAIN_ID,
-        poolAddress: TEST_POOL_ADDRESS,
-        account: TEST_ACCOUNT,
-        storage,
-      })
-
+      await expect(
+        syncPositions({
+          client: mockClient,
+          chainId: TEST_CHAIN_ID,
+          poolAddress: TEST_POOL_ADDRESS,
+          account: TEST_ACCOUNT,
+          storage,
+        }),
+      ).rejects.toThrow('Incomplete position history')
+      expect(saveCheckpoint).not.toHaveBeenCalled()
       expect(getPoolDeploymentBlock).toHaveBeenCalledWith(mockClient, TEST_POOL_ADDRESS)
       expect(reconstructFromEvents).toHaveBeenCalledWith(
         expect.objectContaining({ fromBlock: 321n }),
@@ -402,7 +378,7 @@ describe('syncPositions - Position Data Storage', () => {
     })
 
     it('fails explicitly when reconstruction cannot find the pool deployment block', async () => {
-      ;(getOpenPositionIds as Mock).mockResolvedValue(null)
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue(null)
       ;(getPoolDeploymentBlock as Mock).mockResolvedValue(null)
 
       await expect(
@@ -418,12 +394,44 @@ describe('syncPositions - Position Data Storage', () => {
       expect(reconstructFromEvents).not.toHaveBeenCalled()
     })
 
+    it.each(['snapshot', 'reconstruction'])(
+      'rejects partial position data from %s before writing to storage',
+      async (source) => {
+        const ids = [0x31ee8003000a0888e6a0c2ddn, 0x31b64203000a0888e6a0c2ddn]
+        vi.mocked(mockClient.readContract).mockResolvedValue(2n)
+        vi.mocked(getSnapshotPositionIds).mockResolvedValue(source === 'snapshot' ? ids : null)
+        vi.mocked(reconstructFromEvents).mockResolvedValue({
+          openPositions: ids,
+          closedPositions: [],
+          blocksScanned: 901n,
+          lastBlock: 1000n,
+          lastBlockHash: TEST_BLOCK_HASH,
+        })
+        ;(getPositions as Mock).mockResolvedValue({ positions: [{ tokenId: ids[0] }] })
+        const write = vi.spyOn(storage, 'set')
+
+        await expect(
+          syncPositions({
+            client: mockClient,
+            chainId: TEST_CHAIN_ID,
+            poolAddress: TEST_POOL_ADDRESS,
+            account: TEST_ACCOUNT,
+            storage,
+            fromBlock: 100n,
+          }),
+        ).rejects.toThrow('Incomplete position data')
+
+        expect(write).not.toHaveBeenCalled()
+        expect(saveCheckpoint).not.toHaveBeenCalled()
+      },
+    )
+
     it('should store position data for discovered positions', async () => {
       const tokenId1 = 123n
       const tokenId2 = 456n
 
-      // getOpenPositionIds returns positions
-      ;(getOpenPositionIds as Mock).mockResolvedValue([tokenId1, tokenId2])
+      // getSnapshotPositionIds returns positions
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([tokenId1, tokenId2])
 
       // Mock getPositions returns full position data
       const mockPositions = [
@@ -495,8 +503,8 @@ describe('syncPositions - Position Data Storage', () => {
       })
       ;(detectReorg as Mock).mockResolvedValue({ detected: false })
 
-      // getOpenPositionIds returns the position
-      ;(getOpenPositionIds as Mock).mockResolvedValue([tokenId])
+      // getSnapshotPositionIds returns the position
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([tokenId])
       ;(getPositions as Mock).mockResolvedValue({
         positions: [
           {
@@ -536,8 +544,8 @@ describe('syncPositions - Position Data Storage', () => {
     })
 
     it('should not call getPositions when no positions', async () => {
-      // getOpenPositionIds returns empty, no events
-      ;(getOpenPositionIds as Mock).mockResolvedValue([])
+      // getSnapshotPositionIds returns empty, no events
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([])
       ;(mockClient.getLogs as Mock).mockResolvedValue([])
 
       await syncPositions({
@@ -558,7 +566,7 @@ describe('syncPositions - Position Data Storage', () => {
         lastBlockHash: TEST_BLOCK_HASH,
         positionIds: [123n],
       })
-      ;(getOpenPositionIds as Mock).mockResolvedValue([])
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([])
 
       const result = await syncPositions({
         client: mockClient,
@@ -600,7 +608,7 @@ describe('syncPositions - Position Data Storage', () => {
     it('should use correct storage key format for position metadata', async () => {
       const tokenId = 999n
 
-      ;(getOpenPositionIds as Mock).mockResolvedValue([tokenId])
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([tokenId])
       ;(getPositions as Mock).mockResolvedValue({
         positions: [
           {
@@ -643,8 +651,8 @@ describe('syncPositions - Position Data Storage', () => {
     const tokenId1 = 123n
     const tokenId2 = 456n
 
-    it('should propagate getOpenPositionIds rejection', async () => {
-      ;(getOpenPositionIds as Mock).mockRejectedValue(
+    it('should propagate getSnapshotPositionIds rejection', async () => {
+      ;(getSnapshotPositionIds as Mock).mockRejectedValue(
         new Error('RPC timeout fetching position IDs'),
       )
 
@@ -658,12 +666,12 @@ describe('syncPositions - Position Data Storage', () => {
         }),
       ).rejects.toThrow('RPC timeout fetching position IDs')
 
-      // getPositions should never be called if getOpenPositionIds fails
+      // getPositions should never be called if getSnapshotPositionIds fails
       expect(getPositions).not.toHaveBeenCalled()
     })
 
-    it('should propagate getPositions rejection when getOpenPositionIds resolves', async () => {
-      ;(getOpenPositionIds as Mock).mockResolvedValue([tokenId1, tokenId2])
+    it('should propagate getPositions rejection when getSnapshotPositionIds resolves', async () => {
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([tokenId1, tokenId2])
       ;(getPositions as Mock).mockRejectedValue(new Error('RPC timeout fetching positions'))
 
       await expect(
@@ -676,8 +684,8 @@ describe('syncPositions - Position Data Storage', () => {
         }),
       ).rejects.toThrow('RPC timeout fetching positions')
 
-      // getOpenPositionIds succeeded, getPositions was called with the resolved IDs
-      expect(getOpenPositionIds).toHaveBeenCalled()
+      // getSnapshotPositionIds succeeded, getPositions was called with the resolved IDs
+      expect(getSnapshotPositionIds).toHaveBeenCalled()
       expect(getPositions).toHaveBeenCalledWith(
         expect.objectContaining({ tokenIds: [tokenId1, tokenId2] }),
       )
@@ -702,7 +710,7 @@ describe('syncPositions - Position Data Storage', () => {
         detected: true,
         reorgBlock: 895n,
       })
-      ;(getOpenPositionIds as Mock).mockResolvedValue([tokenId])
+      ;(getSnapshotPositionIds as Mock).mockResolvedValue([tokenId])
       ;(getPositions as Mock).mockResolvedValue({
         positions: [
           {
@@ -733,7 +741,7 @@ describe('syncPositions - Position Data Storage', () => {
       })
 
       expect(reorgDetected).toBe(true)
-      // getOpenPositionIds returns authoritative list regardless of reorg
+      // getSnapshotPositionIds returns authoritative list regardless of reorg
       expect(result.positionIds).toEqual([tokenId])
       expect(result.positionCount).toBe(1n)
     })

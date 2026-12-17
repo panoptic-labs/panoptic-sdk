@@ -145,6 +145,36 @@ describe('recoverSnapshot', () => {
     expect(client.getTransaction).toHaveBeenCalledTimes(1)
   })
 
+  it('stops at an undecodable force-exercise before an older window with a dispatch', async () => {
+    const exerciseHash = `0x${'3'.repeat(64)}` as Hash
+    const client = createClient({
+      getLogs: async ({ event, fromBlock, toBlock }) => {
+        if (fromBlock === 1n && toBlock === 30_000n) throw new Error('block range too large')
+        if (fromBlock === 20_001n && event.name === 'ForcedExercised') {
+          return [{ ...snapshotLog(), transactionHash: exerciseHash, blockNumber: 26_000n }]
+        }
+        return fromBlock === 10_001n && event.name === 'OptionMinted' ? [snapshotLog()] : []
+      },
+      getTransaction: async ({ hash }) =>
+        ({
+          input: hash === exerciseHash ? '0x304f312f' : encodeDispatchSnapshot([11n, 22n]),
+          from: ACCOUNT,
+        }) as TransactionResult,
+    })
+
+    const snapshot = await recoverSnapshot({
+      client: client as PublicClient,
+      poolAddress: POOL,
+      account: ACCOUNT,
+      fromBlock: 1n,
+      toBlock: 30_000n,
+    })
+
+    expect(snapshot).toBeNull()
+    expect(client.getLogs).toHaveBeenCalledTimes(8)
+    expect(client.getTransaction).toHaveBeenCalledTimes(1)
+  })
+
   it('propagates non-range errors from the wide query without falling back', async () => {
     const getLogsMock = vi.fn(async (_params: GetLogsCall): Promise<SnapshotEventLog[]> => {
       throw new Error('connection refused')
