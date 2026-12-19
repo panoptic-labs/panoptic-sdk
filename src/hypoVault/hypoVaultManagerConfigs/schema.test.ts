@@ -283,8 +283,10 @@ describe('HypoVaultManagerConfigSchema manualTxDefaults', () => {
     expect(WethPlpVaultMainnetProdConfig.vaultCapInShares).toBe(
       200_000_000_000_000_000_000_000_000n,
     )
-    expect(UsdcPlpVaultMainnetProdConfig.vaultCapInUnderlying).toBe(1_500_000_000_000n)
-    expect(UsdcPlpVaultMainnetProdConfig.vaultCapInShares).toBe(1_500_000_000_000_000_000n)
+    expect(UsdcPlpVaultMainnetProdConfig.vaultCapInUnderlying).toBe(500_000_000_000n)
+    expect(UsdcPlpVaultMainnetProdConfig.vaultCapInShares).toBe(500_000_000_000_000_000n)
+    expect(UsdcPlpVaultMainnetLegacyConfig.vaultCapInUnderlying).toBe(1_500_000_000_000n)
+    expect(UsdcPlpVaultMainnetLegacyConfig.vaultCapInShares).toBe(1_500_000_000_000_000_000n)
     expect(MainnetWETHPLPStrategistLeaves.metadata.ManageRoot).toBe(
       '0x99baae2a0ddf55db31bf2e340856e6e76c87d37add86e95483bd7d1bad93e95c',
     )

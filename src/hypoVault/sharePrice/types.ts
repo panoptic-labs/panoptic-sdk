@@ -112,7 +112,7 @@ export type CandidateResolverContext = {
 
 export type CandidateRecoveryContext = CandidateResolverContext & {
   blockNumber: bigint
-  fromBlock: bigint
+  fromBlock?: bigint
   candidates: readonly VaultPoolCandidateTokenIds[]
 }
 

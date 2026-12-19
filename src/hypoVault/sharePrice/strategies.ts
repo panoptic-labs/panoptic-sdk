@@ -104,7 +104,7 @@ function createPlpManagerInputStrategy(minBlock?: bigint): VaultApyStrategy {
           blockNumber,
         }),
         blockNumber,
-        fromBlock,
+        fromBlock: fromBlock ?? minBlock,
       })
     },
     managerInputProvider: async ({

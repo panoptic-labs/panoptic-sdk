@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  recoverVaultCandidateTokenIdsByPool,
   resolveVaultPoolInfosAtBlock,
   resolveVaultTokenIdsByPool,
   verifyVaultOpenTokenIdsAtBlock,
@@ -50,6 +51,7 @@ vi.mock('../utils/vaultManagerInput', () => ({
       token1: '0x00000000000000000000000000000000000000cc',
     },
   ]),
+  recoverVaultCandidateTokenIdsByPool: vi.fn(async () => []),
   resolveVaultTokenIdsByPool: vi.fn(async () => [[]]),
   resolveVaultPoolInfosAtBlock: vi.fn(async () => [
     {
@@ -188,6 +190,33 @@ describe('getVaultApyStrategy', () => {
     ).resolves.toMatchObject({
       managerInput: '0x1234',
     })
+  })
+
+  it('starts Sepolia position recovery at the first supported block by default', async () => {
+    const chainId = 11155111
+    const vaultAddress = '0x91760623ce2BBE50001e18F0973Ffe37c0C6b948'
+    const strategy = getVaultApyStrategy({ chainId, vaultAddress })
+    const context = {
+      chainId,
+      client: {} as never,
+      vault: {
+        id: vaultAddress,
+        accountant: '0x00000000000000000000000000000000000000aa',
+        createdAt: '1690000000',
+        underlyingToken: { id: '0x00000000000000000000000000000000000000cc' },
+      },
+      blockNumber: 10_269_100n,
+      candidates: [],
+    }
+
+    await strategy.recoverCandidates?.(context)
+    expect(recoverVaultCandidateTokenIdsByPool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fromBlock: 10_268_542n }),
+    )
+    await strategy.recoverCandidates?.({ ...context, fromBlock: 10_269_000n })
+    expect(recoverVaultCandidateTokenIdsByPool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fromBlock: 10_269_000n }),
+    )
   })
 
   it('preserves the dynamically authorized pool order and empty candidate lists', async () => {

@@ -76,12 +76,14 @@ const VAULT_POOL_INFOS_BY_CHAIN: Record<number, readonly VaultPoolInfoArtifact[]
 
 const GET_POOL_ACCOUNT_BALANCE_CANDIDATES = `
   query PoolAccountBalanceCandidates(
+    $block: Block_height
     $first: Int!
     $skip: Int!
     $poolIds: [String!]!
     $vault: String!
   ) {
     panopticPoolAccounts(
+      block: $block
       first: $first
       skip: $skip
       where: { panopticPool_in: $poolIds, account: $vault }
@@ -244,12 +246,14 @@ async function postGraphQL<T>({
 
 async function collectPoolAccountBalanceCandidates({
   endpoint,
+  blockNumber,
   poolIds,
   vaultAddress,
   candidatesByPool,
   fetchFn,
 }: {
   endpoint: string
+  blockNumber?: bigint
   poolIds: string[]
   vaultAddress: string
   candidatesByPool: CandidateTokenIdsByPool
@@ -260,6 +264,7 @@ async function collectPoolAccountBalanceCandidates({
       endpoint,
       query: GET_POOL_ACCOUNT_BALANCE_CANDIDATES,
       variables: {
+        ...(blockNumber === undefined ? {} : { block: { number: Number(blockNumber) } }),
         first: PAGE_SIZE,
         skip,
         poolIds,
@@ -567,14 +572,58 @@ export async function recoverVaultCandidateTokenIdsByPool({
         toBlock: blockNumber,
       })
       if (recoveredIds === null) {
-        throw new Error(
-          `Could not recover an authoritative position list for vault ${vaultAddress} in pool ${poolInfo.pool} between blocks ${scanFromBlock} and ${blockNumber}`,
-        )
+        // Guard against inconsistent RPC responses before treating a missing list as empty.
+        const legCount = await readContract(viemClient, {
+          address: poolInfo.pool,
+          abi: panopticPoolAbi,
+          functionName: 'numberOfLegs',
+          args: [vaultAddress],
+          blockNumber,
+        })
+        if (legCount !== 0n) {
+          throw new Error(
+            `Could not recover an authoritative position list for vault ${vaultAddress} in pool ${poolInfo.pool} between blocks ${scanFromBlock} and ${blockNumber}`,
+          )
+        }
       }
-      const candidates = sortBigintsAscending(new Set<bigint>([...cachedIds, ...recoveredIds]))
+      const candidates = sortBigintsAscending(new Set([...cachedIds, ...(recoveredIds ?? [])]))
       return { poolAddress: poolInfo.pool, candidates }
     }),
   )
+}
+
+export function getVaultPanopticSubgraphUrl(chainId: number, url?: string) {
+  return url ?? requireChainDeployment(chainId).subgraphs.panoptic
+}
+
+/** Open balances are a hint. Ownership and completeness must be verified on-chain. */
+export async function resolveVaultOpenCandidatesByPool({
+  chainId,
+  vaultAddress,
+  blockNumber,
+  fetchFn = fetch,
+}: {
+  chainId: number
+  vaultAddress: Address
+  blockNumber?: bigint
+  fetchFn?: FetchLike
+}): Promise<VaultPoolCandidateTokenIds[]> {
+  const pools = getVaultCandidatePoolInfos(vaultAddress, chainId)
+  const endpoint = getVaultPanopticSubgraphUrl(chainId)
+  if (!endpoint || pools.length === 0) return []
+  const candidatesByPool: CandidateTokenIdsByPool = new Map()
+  await collectPoolAccountBalanceCandidates({
+    endpoint,
+    blockNumber,
+    poolIds: pools.map(({ pool }) => toLowerAddress(pool)),
+    vaultAddress: toLowerAddress(vaultAddress),
+    candidatesByPool,
+    fetchFn,
+  })
+  return pools.map(({ pool }) => ({
+    poolAddress: pool,
+    candidates: sortBigintsAscending(candidatesByPool.get(toLowerAddress(pool)) ?? []),
+  }))
 }
 
 /**
@@ -605,8 +654,7 @@ export async function resolveVaultHistoricalCandidatesByPool({
     return []
   }
 
-  const configuredEndpoint =
-    panopticSubgraphUrl ?? requireChainDeployment(chainId).subgraphs.panoptic
+  const configuredEndpoint = panopticSubgraphUrl ?? getVaultPanopticSubgraphUrl(chainId)
   if (configuredEndpoint === undefined) {
     return resolvedPoolInfos.map((poolInfo) => ({ poolAddress: poolInfo.pool, candidates: [] }))
   }
@@ -704,8 +752,7 @@ export async function resolveVaultTokenIdsByPool({
     return []
   }
 
-  const configuredEndpoint =
-    panopticSubgraphUrl ?? requireChainDeployment(chainId).subgraphs.panoptic
+  const configuredEndpoint = panopticSubgraphUrl ?? getVaultPanopticSubgraphUrl(chainId)
   if (configuredEndpoint === undefined) {
     return resolvedPoolInfos.map(() => [])
   }

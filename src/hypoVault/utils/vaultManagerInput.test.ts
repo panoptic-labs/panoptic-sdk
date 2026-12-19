@@ -5,7 +5,10 @@ import { Multicall3Abi } from '../../abis/multicall3'
 import { panopticPoolV2Abi } from '../../abis/panoptic_v2_abis'
 import {
   getVaultCandidatePoolInfos,
+  getVaultPanopticSubgraphUrl,
   recoverVaultCandidateTokenIdsByPool,
+  resolveVaultHistoricalCandidatesByPool,
+  resolveVaultOpenCandidatesByPool,
   resolveVaultPoolInfosAtBlock,
   resolveVaultTokenIdsByPool,
   verifyVaultOpenTokenIdsAtBlock,
@@ -133,6 +136,37 @@ describe('vault pool generation selection', () => {
     expect(getVaultCandidatePoolInfos(vaultAddress, 1)).toEqual([poolA, poolB, poolC])
   })
 
+  it('fetches only open balances at the requested block and retains empty pools', async () => {
+    getAuthorizationGenerationsMock.mockReturnValueOnce(null)
+    getHistoricalPoolConfigurationsMock.mockReturnValueOnce([{ poolInfos: [poolA, poolB] }])
+    const fetchFn = vi.fn(async (_url: string, init?: { body?: string }) => {
+      const { query, variables } = JSON.parse(init?.body ?? '{}')
+      expect(query).toContain('block: $block')
+      expect(variables.block).toEqual({ number: 100 })
+      return jsonResponse({
+        data: {
+          panopticPoolAccounts: [
+            {
+              panopticPool: { id: poolB.pool },
+              accountBalances: [{ tokenId: { id: '12' } }, { tokenId: { id: '9' } }],
+            },
+          ],
+        },
+      })
+    })
+    const result = await resolveVaultOpenCandidatesByPool({
+      chainId: 1,
+      vaultAddress,
+      blockNumber: 100n,
+      fetchFn,
+    })
+    expect(fetchFn).toHaveBeenCalledOnce()
+    expect(result).toEqual([
+      { poolAddress: poolA.pool, candidates: [] },
+      { poolAddress: poolB.pool, candidates: [9n, 12n] },
+    ])
+  })
+
   it('uses historical pool metadata before the Robinhood vault deployment block', async () => {
     resolveRobinhoodAuthorizationMock.mockReset()
     getHistoricalPoolConfigurationMock.mockReset()
@@ -158,6 +192,52 @@ describe('vault pool generation selection', () => {
     getHistoricalPoolConfigurationsMock.mockReturnValue([{ poolInfos: [poolA] }])
 
     expect(getVaultCandidatePoolInfos(vaultAddress, 4663)).toContainEqual(poolA)
+  })
+})
+
+describe('vault position subgraphs', () => {
+  it.each([
+    [1, 'mainnet'],
+    [4663, 'robinhood'],
+  ] as const)(
+    'uses the production label for current and historical positions on %s',
+    async (chainId, chain) => {
+      const fetchFn = vi.fn(async (_url: string) =>
+        jsonResponse({ data: { panopticPoolAccounts: [], optionMints: [], optionBurns: [] } }),
+      )
+      const args = {
+        chainId,
+        vaultAddress: '0x0000000000000000000000000000000000000001',
+        poolInfos: [
+          {
+            pool: '0x0000000000000000000000000000000000000010',
+            token0: '0x0000000000000000000000000000000000000000',
+            token1: '0x0000000000000000000000000000000000000001',
+            maxPriceDeviation: 100,
+          },
+        ],
+        fetchFn,
+      } as const
+      const expected = '/panoptic-subgraph-' + chain + '/v2_prod/gn'
+      await resolveVaultHistoricalCandidatesByPool(args)
+      expect(fetchFn).toHaveBeenCalled()
+      fetchFn.mock.calls.forEach(([url]) => expect(url).toContain(expected))
+      fetchFn.mockClear()
+      await resolveVaultTokenIdsByPool({ ...args, viemClient: {} as PublicClient })
+      expect(fetchFn).toHaveBeenCalled()
+      fetchFn.mock.calls.forEach(([url]) => expect(url).toContain(expected))
+      fetchFn.mockClear()
+      const custom = 'https://example.com/v2_prod/gn'
+      await resolveVaultHistoricalCandidatesByPool({ ...args, panopticSubgraphUrl: custom })
+      expect(fetchFn.mock.calls[0]?.[0]).toBe(custom)
+    },
+  )
+
+  it('preserves other chains and non-production versions', () => {
+    expect(getVaultPanopticSubgraphUrl(8453)).toContain('/panoptic-subgraph-base/v2_prod/gn')
+    expect(getVaultPanopticSubgraphUrl(11155111)).toBeUndefined()
+    const dev = 'https://example.com/dev/gn'
+    expect(getVaultPanopticSubgraphUrl(1, dev)).toBe(dev)
   })
 })
 
@@ -414,6 +494,7 @@ describe('recoverVaultCandidateTokenIdsByPool', () => {
   it('surfaces a missing authoritative snapshot instead of treating it as empty', async () => {
     getOpenPositionIdsMock.mockReset()
     getOpenPositionIdsMock.mockResolvedValue(null)
+    readContractMock.mockReset().mockResolvedValueOnce(1n)
 
     await expect(
       recoverVaultCandidateTokenIdsByPool({
@@ -425,6 +506,35 @@ describe('recoverVaultCandidateTokenIdsByPool', () => {
         blockNumber: 200n,
       }),
     ).rejects.toThrow('Could not recover an authoritative position list')
+  })
+
+  it('can recover another pool when a pool without history has no open legs', async () => {
+    getOpenPositionIdsMock.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce([9n])
+    readContractMock.mockReset().mockResolvedValueOnce(0n)
+
+    await expect(
+      recoverVaultCandidateTokenIdsByPool({
+        viemClient: {} as PublicClient,
+        chainId: 1,
+        vaultAddress,
+        candidatesByPool: [],
+        poolInfos: poolInfos.map((info) => ({ ...info, positionScanFromBlock: 100n })),
+        blockNumber: 200n,
+        fromBlock: 50n,
+      }),
+    ).resolves.toEqual([
+      { poolAddress: pool0, candidates: [] },
+      { poolAddress: pool1, candidates: [9n] },
+    ])
+    for (const poolAddress of [pool0, pool1]) {
+      expect(getOpenPositionIdsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ poolAddress, fromBlock: 50n, toBlock: 200n }),
+      )
+    }
+    expect(readContractMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ address: pool0, functionName: 'numberOfLegs', blockNumber: 200n }),
+    )
   })
 
   it('surfaces recovery failures instead of returning an incomplete list', async () => {

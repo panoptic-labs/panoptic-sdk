@@ -7,6 +7,10 @@ import {
   MainnetUSDCPLPVaultPoolInfos,
 } from './hypoVaultManagerArtifacts/MainnetUSDCPLPVaultPoolInfos'
 import {
+  MAINNET_USDC_V21_ARTIFACTS,
+  MAINNET_WETH_V21_ARTIFACTS,
+} from './hypoVaultManagerArtifacts/mainnetV21Artifacts'
+import {
   MainnetWETHPLPPreviousVaultPoolInfos,
   MainnetWETHPLPV3AuthorizedVaultPoolInfos,
   MainnetWETHPLPVaultPoolInfos,
@@ -30,6 +34,9 @@ const MAINNET_POOL_RETIREMENT_TRANSACTION =
 export const MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK = 26_191_216n
 export const MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION =
   '0xc498e22a62c6281fabf05af114abc4914b00c89db07c9c207b20d293dce30de7' as const
+export const MAINNET_V21_POOL_ACTIVATION_BLOCK = 26_652_864n
+export const MAINNET_V21_POOL_ACTIVATION_TRANSACTION =
+  '0x85c04ca79d76301f04765ea2ac25d657ba3e6ea841fc04b312f82a7ec8394a60' as const
 export const ROBINHOOD_USDG_VAULT_DEPLOYMENT_BLOCK = 63_972_776n
 const ROBINHOOD_USDG_VAULT_DEPLOYMENT_TRANSACTION =
   '0x738c8a6d30a45f9b71d2d6260aa1c04aff558489631b3a9c6ccd5f49e0f57df4' as const
@@ -141,6 +148,11 @@ const MAINNET_VAULT_HISTORIES: readonly VaultHistory[] = [
         MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
         MAINNET_WETH_REPLACEMENT_ARTIFACTS.vaultPoolInfos.poolInfos,
       ),
+      poolConfiguration(
+        MAINNET_V21_POOL_ACTIVATION_BLOCK,
+        MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+        MAINNET_WETH_V21_ARTIFACTS.vaultPoolInfos.poolInfos,
+      ),
     ],
     managerRootTransitions: [
       {
@@ -167,6 +179,11 @@ const MAINNET_VAULT_HISTORIES: readonly VaultHistory[] = [
         activationBlockNumber: MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
         transactionHash: MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
         manageRoot: MAINNET_WETH_REPLACEMENT_ARTIFACTS.strategistLeaves.metadata.ManageRoot,
+      },
+      {
+        activationBlockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+        transactionHash: MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+        manageRoot: MAINNET_WETH_V21_ARTIFACTS.strategistLeaves.metadata.ManageRoot,
       },
     ],
   },
@@ -203,6 +220,11 @@ const MAINNET_VAULT_HISTORIES: readonly VaultHistory[] = [
         MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
         MAINNET_USDC_REPLACEMENT_ARTIFACTS.vaultPoolInfos.poolInfos,
       ),
+      poolConfiguration(
+        MAINNET_V21_POOL_ACTIVATION_BLOCK,
+        MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+        MAINNET_USDC_V21_ARTIFACTS.vaultPoolInfos.poolInfos,
+      ),
     ],
     managerRootTransitions: [
       {
@@ -234,6 +256,11 @@ const MAINNET_VAULT_HISTORIES: readonly VaultHistory[] = [
         activationBlockNumber: MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
         transactionHash: MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
         manageRoot: MAINNET_USDC_REPLACEMENT_ARTIFACTS.strategistLeaves.metadata.ManageRoot,
+      },
+      {
+        activationBlockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+        transactionHash: MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+        manageRoot: MAINNET_USDC_V21_ARTIFACTS.strategistLeaves.metadata.ManageRoot,
       },
     ],
   },

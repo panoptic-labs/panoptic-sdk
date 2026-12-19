@@ -8,7 +8,7 @@ import type { SimulationResult } from '../types'
 import { buildProtectedSettlePlan } from '../writes/protectedSettle'
 import { buildSettleSequenceCalls } from '../writes/settleSequence'
 import { decodeLeftRightSigned } from '../writes/utils'
-import { getPremiumDustTolerance } from './premiumDust'
+import { type PremiumDustMarket, getPremiumDustTolerance } from './premiumDust'
 import {
   type SimulateClosePremiumProtectionParams,
   simulateClosePremiumProtection,
@@ -21,6 +21,7 @@ export type SimulateManagedSettleParams = Omit<
   tokenIds: bigint[]
   token0Decimals: bigint
   token1Decimals: bigint
+  market?: PremiumDustMarket
   buildManageCall: SimulateClosePremiumProtectionParams['buildCollectionCall']
 }
 
@@ -49,7 +50,11 @@ export async function simulateManagedSettle(
 
   try {
     const { forfeit0, forfeit1 } = protection.data
-    const [dust0, dust1] = getPremiumDustTolerance(params.token0Decimals, params.token1Decimals)
+    const [dust0, dust1] = getPremiumDustTolerance(
+      params.token0Decimals,
+      params.token1Decimals,
+      params.market,
+    )
     if (forfeit0 > dust0 || forfeit1 > dust1) {
       throw new UnsafePremiumSettlementError([forfeit0, forfeit1], 0)
     }

@@ -27,8 +27,8 @@ export const UsdcPlpVaultMainnetProdConfig: HypoVaultManagerConfig = {
   artifactSet: 'mainnet-prod',
   vaultAssetIndex: 0n,
   manageCycleIntervalMs: 600000,
-  vaultCapInUnderlying: 1_500_000_000_000n, // Fallback cap: 1,500,000 USDC if share-price-derived cap is unavailable
-  vaultCapInShares: 1_500_000_000_000_000_000n, // Active cap target: 1,500,000 USDC in share-cap mode
+  vaultCapInUnderlying: 500_000_000_000n, // 500,000 USDC at 6 decimals
+  vaultCapInShares: 500_000_000_000_000_000n, // Nominal 500,000 USDC target
   allowUnlimitedDepositRequestIfCapNotReached: true,
   maxBuyingPowerUsageBps: 2000,
   poolDeploymentBlock: 25_302_077,
@@ -71,6 +71,8 @@ export const UsdcPlpVaultMainnetProdConfig: HypoVaultManagerConfig = {
 export const UsdcPlpVaultMainnetLegacyConfig: HypoVaultManagerConfig = {
   ...UsdcPlpVaultMainnetProdConfig,
   artifactSet: 'mainnet-legacy',
+  vaultCapInUnderlying: 1_500_000_000_000n,
+  vaultCapInShares: 1_500_000_000_000_000_000n,
   manageCycleIntervalMs: 3600000,
   poolDeploymentBlock: 24_822_309,
   hypoVaultAddress: '0x963Fe9c93bc353602656ee4051A75114bA74d6c5',

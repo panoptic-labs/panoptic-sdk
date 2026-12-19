@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { MAINNET_CHAIN_ID, requireChainDeployment, ROBINHOOD_CHAIN_ID } from './chainDeployments'
+import { getMainnetV3AuthorizationArtifactsAtBlock } from './mainnetV3Authorization'
 import {
   getMainnetVaultManagerRootAtBlock,
   getMainnetVaultManagerRootHistory,
@@ -8,6 +9,8 @@ import {
   getMainnetVaultPoolConfigurationHistory,
   MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
   MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
+  MAINNET_V21_POOL_ACTIVATION_BLOCK,
+  MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
   ROBINHOOD_REPLACEMENT_POOL_ACTIVATION_BLOCK,
   ROBINHOOD_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
   ROBINHOOD_SPY_USDG_5BPS_ACTIVATION_BLOCK,
@@ -40,12 +43,14 @@ describe('mainnet vault pool history', () => {
       25_704_951n,
       25_898_997n,
       MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
+      MAINNET_V21_POOL_ACTIVATION_BLOCK,
     ])
     expect(wethHistory?.map((entry) => entry.poolHash)).toEqual([
       '0x10c87ff39e0bfadaa7b8ef86391b0578b66cec8b93e4bf5157c9ab7cc8db578b',
       '0x9d6a4835d0acf5b962185bc9ae5c82d8b3f0424945aa13e86d9766549011ca1f',
       '0x450c55809afb4950087cf439f3ee4c9ec6f13478568c0a7c9e919418b379b975',
       '0xc5b8b076033dff0e5786627eb33b9a857e1e907ecce721de286e45408e7c411c',
+      '0x010bb94c6f5f7e4abaa7f9dcd3cf63e4e79a1dd8720139e139d0918bbc3ce546',
     ])
 
     expect(usdcHistory?.map((entry) => entry.activationBlockNumber)).toEqual([
@@ -55,6 +60,7 @@ describe('mainnet vault pool history', () => {
       25_704_951n,
       25_898_997n,
       MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
+      MAINNET_V21_POOL_ACTIVATION_BLOCK,
     ])
     expect(usdcHistory?.map((entry) => entry.poolHash)).toEqual([
       '0x10c87ff39e0bfadaa7b8ef86391b0578b66cec8b93e4bf5157c9ab7cc8db578b',
@@ -63,14 +69,11 @@ describe('mainnet vault pool history', () => {
       '0x34f9775b7712b73ed2f82344ae1e727f3d217c5df69fd9cfd230796731de62c9',
       '0x450c55809afb4950087cf439f3ee4c9ec6f13478568c0a7c9e919418b379b975',
       '0xc5b8b076033dff0e5786627eb33b9a857e1e907ecce721de286e45408e7c411c',
+      '0x010bb94c6f5f7e4abaa7f9dcd3cf63e4e79a1dd8720139e139d0918bbc3ce546',
     ])
 
-    expect(wethHistory?.at(-1)?.transactionHash).toBe(
-      MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
-    )
-    expect(usdcHistory?.at(-1)?.transactionHash).toBe(
-      MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
-    )
+    expect(wethHistory?.at(-1)?.transactionHash).toBe(MAINNET_V21_POOL_ACTIVATION_TRANSACTION)
+    expect(usdcHistory?.at(-1)?.transactionHash).toBe(MAINNET_V21_POOL_ACTIVATION_TRANSACTION)
   })
 
   it('switches atomically at every USDC accountant update block', () => {
@@ -104,6 +107,12 @@ describe('mainnet vault pool history', () => {
         precedingActivationBlockNumber: 25_704_951n,
         pools: 1,
         secondPoolDeviation: null,
+      },
+      {
+        blockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+        precedingActivationBlockNumber: MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
+        pools: 2,
+        secondPoolDeviation: 250,
       },
     ] as const
 
@@ -174,6 +183,24 @@ describe('mainnet vault pool history', () => {
       }),
     ).toBeNull()
   })
+
+  it.each([wethVault, usdcVault])(
+    'selects the v2.1 artifacts at execution for %s',
+    (vaultAddress) => {
+      const vault = { chainId: MAINNET_CHAIN_ID, vaultAddress }
+      const before = getMainnetV3AuthorizationArtifactsAtBlock({
+        ...vault,
+        blockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK - 1n,
+      })
+      const after = getMainnetV3AuthorizationArtifactsAtBlock({
+        ...vault,
+        blockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+      })
+      expect(before?.version).toBe('replacement')
+      expect(after?.version).toBe('v2.1')
+      expect(after?.poolInfos.map(({ maxPriceDeviation }) => maxPriceDeviation)).toEqual([250, 250])
+    },
+  )
 
   it('switches the Robinhood vault history atomically to the 5bps pool', () => {
     const history = getMainnetVaultPoolConfigurationHistory({
@@ -259,6 +286,7 @@ describe('mainnet vault pool history', () => {
       25_704_951n,
       25_898_997n,
       MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
+      MAINNET_V21_POOL_ACTIVATION_BLOCK,
     ])
     expect(usdcHistory?.map((entry) => entry.activationBlockNumber)).toEqual([
       25_296_786n,
@@ -267,6 +295,7 @@ describe('mainnet vault pool history', () => {
       25_704_951n,
       25_898_997n,
       MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
+      MAINNET_V21_POOL_ACTIVATION_BLOCK,
     ])
     expect(robinhoodHistory?.map((entry) => entry.activationBlockNumber)).toEqual([
       63_972_776n,
@@ -275,14 +304,14 @@ describe('mainnet vault pool history', () => {
     ])
 
     expect(wethHistory?.at(-1)).toEqual({
-      activationBlockNumber: MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
-      transactionHash: MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
-      manageRoot: '0x4d6b2f97937939f378ff26d99d85ccaeeef73f33e495946d3ba0fb17ae624da3',
+      activationBlockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+      transactionHash: MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+      manageRoot: '0x96bdd69ce432c541fdf17733538c43bf04546a6b3eb49358728c74b8708a226f',
     })
     expect(usdcHistory?.at(-1)).toEqual({
-      activationBlockNumber: MAINNET_REPLACEMENT_POOL_ACTIVATION_BLOCK,
-      transactionHash: MAINNET_REPLACEMENT_POOL_ACTIVATION_TRANSACTION,
-      manageRoot: '0x035589e259ab734a0083fdd20a5930f9f1a6daf547b69d0b0a1fe40a2043662d',
+      activationBlockNumber: MAINNET_V21_POOL_ACTIVATION_BLOCK,
+      transactionHash: MAINNET_V21_POOL_ACTIVATION_TRANSACTION,
+      manageRoot: '0x608e4e53ad530dec145497f4ef965954305688589e2f88c2330e247416dec425',
     })
 
     const rootBetweenChanges = getMainnetVaultManagerRootAtBlock({
@@ -314,7 +343,7 @@ describe('mainnet vault pool history', () => {
       chainId: MAINNET_CHAIN_ID,
       vaultAddress: usdcVault,
     })
-    expect(freshHistory).toHaveLength(6)
+    expect(freshHistory).toHaveLength(7)
     expect(freshHistory?.[0]?.poolInfos[0]?.maxPriceDeviation).toBe(originalMaxPriceDeviation)
 
     const atBlock = getMainnetVaultPoolConfigurationAtBlock({

@@ -22,6 +22,11 @@ const poolAddress = '0x0000000000000000000000000000000000000002'
 const signerAddress = '0x0000000000000000000000000000000000000003'
 const managerAddress = '0x0000000000000000000000000000000000000004'
 const buyer = '0x0000000000000000000000000000000000000005'
+const usdcMarket = {
+  chainId: 1,
+  token0Address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+  token1Address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
+} as const
 const mixed = createTokenIdBuilder(10n << 48n)
   .addPut({ strike: 0n, width: 10n, optionRatio: 1n, isLong: false, asset: 0n })
   .addCall({ strike: 100n, width: 10n, optionRatio: 1n, isLong: false, asset: 1n })
@@ -175,6 +180,17 @@ describe('simulateManagedSettle', () => {
     expect(simulateBlocks).not.toHaveBeenCalled()
   })
 
+  it.each([4n, 5n])('checks aggregate USDC dust before the manager call: %s', async (forfeit0) => {
+    protection.mockResolvedValue({
+      success: true,
+      data: { owed0: forfeit0, owed1: 0n, forfeit0, forfeit1: 0n },
+      _meta: meta,
+    })
+    const result = await simulateManagedSettle({ ...params, market: usdcMarket })
+    expect(result.success).toBe(forfeit0 === 4n)
+    expect(simulateBlocks).toHaveBeenCalledTimes(forfeit0 === 4n ? 1 : 0)
+  })
+
   it.each([
     {
       before: [1000000n, 2000000000000000000n],
@@ -207,9 +223,14 @@ describe('simulateManagedSettle', () => {
     },
   )
 
-  it.each([63n, 100n, 101n])(
-    'checks the actual short settlement events against the dust cap: %s',
-    async (unpaid) => {
+  it.each([
+    [2n, 67n, true],
+    [4n, 100n, true],
+    [5n, 0n, false],
+    [0n, 101n, false],
+  ] as const)(
+    'checks actual short settlement events against both dust caps (%s, %s)',
+    async (unpaid0, unpaid1, allowed) => {
       protection.mockResolvedValue({
         success: true,
         data: { owed0: 1000n, owed1: 2000n, forfeit0: 0n, forfeit1: 0n },
@@ -243,8 +264,8 @@ describe('simulateManagedSettle', () => {
               status: 'success',
               data: '0x',
               logs: [
-                settledLog(mixed, 0n, 1000n, 0n),
-                settledLog(mixed, 1n, 0n, 2000n - unpaid),
+                settledLog(mixed, 0n, 1000n - unpaid0, 0n),
+                settledLog(mixed, 1n, 0n, 2000n - unpaid1),
                 settledLog(mixed, 2n, 1000000n, 1000000n),
                 settledLog(long, 0n, 1000000n, 1000000n),
                 settledLog(88n, 0n, 1000000n, 1000000n),
@@ -256,10 +277,13 @@ describe('simulateManagedSettle', () => {
           ],
         },
       ])
-      const result = await simulateManagedSettle(params)
-      expect(result.success).toBe(unpaid <= 100n)
-      if (result.success) expect(result.data.forfeit1).toBe(unpaid)
-      else expect(result.error).toBeInstanceOf(UnsafePremiumSettlementError)
+      const result = await simulateManagedSettle({ ...params, market: usdcMarket })
+      expect(result.success).toBe(allowed)
+      if (result.success) {
+        expect(result.data).toMatchObject({ forfeit0: unpaid0, forfeit1: unpaid1 })
+      } else {
+        expect(result.error).toBeInstanceOf(UnsafePremiumSettlementError)
+      }
     },
   )
 

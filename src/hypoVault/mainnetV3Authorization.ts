@@ -41,6 +41,10 @@ import {
   MAINNET_USDC_REPLACEMENT_ARTIFACTS,
   MAINNET_WETH_REPLACEMENT_ARTIFACTS,
 } from './hypoVaultManagerArtifacts/replacementPoolArtifacts'
+import {
+  getVaultManagerRootAtBlock,
+  getVaultPoolConfigurationAtBlock,
+} from './mainnetVaultPoolHistory'
 import type { StrategistLeavesArtifact } from './utils/buildManageArgs'
 import type { PoolInfo } from './utils/buildManagerInput'
 
@@ -248,8 +252,17 @@ export function getMainnetV3AuthorizationArtifactsAtBlock({
   const transition = findTransition(chainId, vaultAddress)
   if (transition === null) return null
 
-  const version = blockNumber < transition.activationBlockNumber ? 'previous' : 'next'
-  return { blockNumber, version, ...transition[version] }
+  if (blockNumber < transition.activationBlockNumber) {
+    return { blockNumber, version: 'previous', ...transition.previous }
+  }
+
+  const block = { chainId, vaultAddress, blockNumber }
+  const poolHash = getVaultPoolConfigurationAtBlock(block)?.poolHash
+  const manageRoot = getVaultManagerRootAtBlock(block)?.manageRoot
+  const generation = transition.generations.find(
+    (candidate) => candidate.poolHash === poolHash && candidate.manageRoot === manageRoot,
+  )
+  return generation === undefined ? null : { blockNumber, ...generation }
 }
 
 /**

@@ -259,7 +259,7 @@ export async function fetchVaultSharePriceSnapshotWithCandidateRecovery({
   recoveryFromBlock,
   ...params
 }: FetchVaultSharePriceSnapshotParams & {
-  recoveryFromBlock: bigint
+  recoveryFromBlock?: bigint
 }): Promise<{
   snapshot: VaultSharePriceSnapshot
   candidates: readonly VaultPoolCandidateTokenIds[] | undefined
