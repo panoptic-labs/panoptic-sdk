@@ -548,3 +548,17 @@ export {
 } from './panoptic/v2/reads/irm'
 export { updatePositionSnapshot } from './panoptic/v2/sync/positionSnapshot'
 export type { IrmCurrent, IrmMarketStateInputs, IrmPoint } from './panoptic/v2/types/irm'
+export {
+  datedWithdrawalHistory,
+  marketActivity,
+  vaultActivity,
+  vaultFulfillments,
+  withdrawalBalances,
+} from './withdrawals/history'
+export {
+  type WithdrawalContext,
+  type WithdrawalMarket,
+  marketWithdrawalContract,
+  quoteMarketWithdrawal,
+} from './withdrawals/market'
+export { quoteVaultWithdrawal, vaultWithdrawalContract } from './withdrawals/vault'
