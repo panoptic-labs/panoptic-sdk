@@ -78,7 +78,7 @@ describe('vault withdrawals', () => {
     expect(request).toHaveBeenCalledTimes(5)
   })
 
-  function quote(shares = 0n) {
+  function quote(shares = 0n, pending = 0n) {
     const multicall = vi
       .fn()
       .mockResolvedValueOnce([1n, 0n, 1n, zeroAddress, zeroAddress, 6, 1000])
@@ -86,7 +86,7 @@ describe('vault withdrawals', () => {
       .mockResolvedValueOnce([0n])
       .mockResolvedValueOnce([
         [shares, 300n, false],
-        [0n, 0n, false],
+        [pending, 0n, false],
       ])
       .mockResolvedValueOnce([[10n, 1000n, 5n]])
     return quoteVaultWithdrawal({
@@ -97,6 +97,41 @@ describe('vault withdrawals', () => {
       blockNumber: 3n,
     })
   }
+
+  it.each([
+    ['computeNAV', false],
+    ['computeNAVStateOverride', true],
+  ] as const)('values available and pending shares from %s', async (navSource, fallback) => {
+    snapshot.mockResolvedValueOnce({
+      navSource,
+      sharePrice: '1.5',
+      nav: 179n,
+      assetsDeposited: 20n,
+      reservedWithdrawalAssets: 10n,
+      shares: 100n,
+    })
+    await expect(quote(0n, 9n)).resolves.toMatchObject({
+      estimated: 1n,
+      pendingEstimate: 13n,
+      estimateUsesOracleFallback: fallback,
+      ready: 0n,
+      plan: { action: 'request', shares: 1n, epochs: [] },
+    })
+    expect(snapshot).toHaveBeenLastCalledWith(expect.objectContaining({ blockNumber: 3n }))
+  })
+
+  it('leaves estimates unavailable when the fallback produces no share price', async () => {
+    snapshot.mockResolvedValueOnce({
+      navSource: 'computeNAVStateOverride',
+      sharePrice: null,
+      shares: 0n,
+    })
+    await expect(quote(0n, 9n)).resolves.toMatchObject({
+      estimated: null,
+      pendingEstimate: null,
+      estimateUsesOracleFallback: false,
+    })
+  })
 
   it('prorates basis before rounding individual shares and prioritizes the claim', async () => {
     snapshot.mockRejectedValueOnce(new Error('No price'))

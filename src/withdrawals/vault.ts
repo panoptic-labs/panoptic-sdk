@@ -9,6 +9,8 @@ import {
   encodeRequestWithdrawalFunctionData,
 } from '../hypoVault/requestWithdrawal/requestWithdrawal'
 import { calculateAssetsFromShares } from '../hypoVault/requestWithdrawal/utils'
+import { isTrustedVaultSharePriceStatus } from '../hypoVault/sharePrice/errors'
+import { statusForVaultSharePriceSnapshot } from '../hypoVault/sharePrice/processor'
 import { fetchVaultSharePriceSnapshot } from '../hypoVault/sharePrice/snapshot'
 import { resolveVaultPoolInfosAtBlock } from '../hypoVault/utils/vaultManagerInput'
 import { getOpenPositionIds } from '../panoptic/v2/sync/getTrackedPositionIds'
@@ -65,8 +67,10 @@ async function currentPrice(
     positionsByPool,
     readContractFn: (rpc, params) => rpc.readContract(params),
   })
-  if (snapshot.navSource !== 'computeNAV' || !snapshot.sharePrice) return null
+  const status = statusForVaultSharePriceSnapshot(snapshot)
+  if (!isTrustedVaultSharePriceStatus(status)) return null
   return {
+    status,
     numerator: snapshot.nav + 1n - snapshot.assetsDeposited - snapshot.reservedWithdrawalAssets,
     denominator: snapshot.shares,
   }
@@ -78,6 +82,7 @@ export async function quoteVaultWithdrawal(context: VaultContext): Promise<{
   shareDecimals: number
   available: bigint
   estimated: bigint | null
+  estimateUsesOracleFallback: boolean
   pending: bigint
   pendingEstimate: bigint | null
   pendingDeposit: bigint
@@ -237,6 +242,7 @@ export async function quoteVaultWithdrawal(context: VaultContext): Promise<{
     shareDecimals,
     available,
     estimated,
+    estimateUsesOracleFallback: price?.status === 'stale_oracle_override',
     pending,
     pendingEstimate: estimate(pending),
     pendingDeposit,
